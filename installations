@@ -1,0 +1,40 @@
+Kafka.
+
+install java
+sudo apt update
+sudo apt upgrade -y
+
+install prerequisits
+sudo apt install -y curl wget git nano htop unzip screen
+
+sudo apt install openjdk-21-jdk -y
+java -version <- Verify
+
+install Kafka
+cd /opt
+sudo wget https://downloads.apache.org/kafka/4.4.0/kafka_2.13-4.4.0.tgz
+sudo tar -xzf kafka_2.13-4.4.0.tgz
+sudo mv kafka_2.13-4.4.0 kafka
+sudo chown -R $USER:$USER /opt/kafka
+ls /opt/kafka
+
+Setup kafka for kraft mode (no zookeeper)
+cd /opt/kafka
+KAFKA_CLUSTER_ID=$(bin/kafka-storage.sh random-uuid)
+echo "$KAFKA_CLUSTER_ID"
+bin/kafka-storage.sh format --standalone -t "$KAFKA_CLUSTER_ID" -c config/server.properties
+
+Start server
+cd /opt/kafka
+screen -S kafka
+bin/kafka-server-start.sh config/server.properties
+
+If theres problems.
+check this configuration it may be redirecting your remote connection to 
+localhost, if youre on a  network.
+
+nano /opt/kafka/config/server.properties
+listeners=PLAINTEXT://0.0.0.0:9092,CONTROLLER://:9093
+advertised.listeners=PLAINTEXT://192.168.:9092<-Would be the culprit if it says localhost
+
+
