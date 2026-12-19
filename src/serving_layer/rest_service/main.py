@@ -1,0 +1,253 @@
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from kafka import KafkaConsumer
+from kafka.errors import KafkaError
+import json
+import asyncio
+from datetime import datetime
+from threading import Thread, Lock, Event
+
+app = FastAPI(title="Big Data REST Service")
+
+
+# --------------------------------
+# GLOBAL VARIABLES
+# --------------------------------
+
+latest_weather = None
+
+weather_lock = Lock()
+stop_event = Event()
+
+consumer_thread = None
+
+
+# --------------------------------
+# KAFKA CONSUMER
+# --------------------------------
+
+def consume_kafka():
+    global latest_weather
+
+    consumer = KafkaConsumer(
+        'test',
+        bootstrap_servers='localhost:9092',
+        auto_offset_reset='earliest',
+        enable_auto_commit=True,
+        group_id='weather-group'
+    )
+
+    print("Kafka consumer started. Listening to topic: test")
+
+    try:
+        while not stop_event.is_set():
+
+            messages = consumer.poll(timeout_ms=1000)
+
+            for records in messages.values():
+
+                for message in records:
+
+                    if message.value is None:
+                        continue
+
+                    try:
+                        decoded = message.value.decode('utf-8').strip()
+
+                        if not decoded:
+                            continue
+
+                        # Try to decode JSON
+                        try:
+                            weather_data = json.loads(decoded)
+
+                        except json.JSONDecodeError:
+                            print(f"Non-JSON Kafka message: {decoded}")
+                            weather_data = decoded
+
+                        # Update latest weather data
+                        with weather_lock:
+                            latest_weather = weather_data
+
+                        print(f"Received Kafka message: {weather_data}")
+
+                    except Exception as e:
+                        print(f"Error processing Kafka message: {e}")
+
+    except KafkaError as e:
+        print(f"Kafka error: {e}")
+
+    finally:
+        consumer.close()
+        print("Kafka consumer stopped.")
+
+
+# --------------------------------
+# STARTUP
+# --------------------------------
+
+@app.on_event("startup")
+async def startup_event():
+    global consumer_thread
+
+    stop_event.clear()
+
+    consumer_thread = Thread(
+        target=consume_kafka,
+        daemon=True
+    )
+
+    consumer_thread.start()
+
+
+# --------------------------------
+# SHUTDOWN
+# --------------------------------
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    stop_event.set()
+
+    if consumer_thread is not None:
+        consumer_thread.join(timeout=3)
+
+    print("FastAPI shutting down.")
+
+
+# --------------------------------
+# LIVE WEATHER - REST
+# --------------------------------
+
+@app.get("/weather")
+async def get_weather():
+
+    with weather_lock:
+
+        if latest_weather is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No weather data received from Kafka yet"
+            )
+
+        return latest_weather
+
+
+# --------------------------------
+# LIVE WEATHER - WEBSOCKET
+# --------------------------------
+
+@app.websocket("/ws/weather")
+async def weather_websocket(websocket: WebSocket):
+
+    await websocket.accept()
+
+    print("Plotly client connected to weather WebSocket")
+
+    last_weather = None
+
+    try:
+        while True:
+
+            with weather_lock:
+                weather_data = latest_weather
+
+            if weather_data is not None and weather_data != last_weather:
+
+                await websocket.send_json(weather_data)
+
+                last_weather = weather_data
+
+            await asyncio.sleep(0.5)
+
+    except WebSocketDisconnect:
+        print("Plotly client disconnected")
+
+    except Exception as e:
+        print(f"WebSocket error: {e}")
+
+
+# --------------------------------
+# LIVE AI PREDICTIONS
+# --------------------------------
+
+@app.get("/predictions")
+async def get_predictions():
+
+    return {
+        "predicted_temperature": 20.5,
+        "confidence": 0.94,
+        "timestamp": datetime.now().isoformat(),
+        "info": "Here goes livefeed from ai"
+    }
+
+
+# --------------------------------
+# HISTORICAL DATA
+# --------------------------------
+
+@app.get("/historical")
+async def get_historical():
+
+    return {
+        "records": [
+            {"temperature": 17.2},
+            {"temperature": 18.1},
+            {"temperature": 19.3}
+        ]
+    }
+
+
+# --------------------------------
+# ROOT
+# --------------------------------
+
+@app.get("/")
+async def root():
+
+    return {
+        "message": "Big Data REST Service is running"
+    }
+
+
+# --------------------------------
+# CONSUME WEATHER DATA
+# --------------------------------
+
+@app.get("/consume_weather")
+async def consume_weather():
+
+    return await get_weather()
+
+
+# --------------------------------
+# CONSUME PREDICTIONS DATA
+# --------------------------------
+
+@app.get("/consume_predictions")
+async def consume_predictions():
+
+    return await get_predictions()
+
+
+# --------------------------------
+# CONSUME HISTORICAL DATA
+# --------------------------------
+
+@app.get("/consume_historical")
+async def consume_historical():
+
+    return await get_historical()
+
+
+# --------------------------------
+# RUN APPLICATION
+# --------------------------------
+
+if __name__ == "__main__":
+
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=8000
+    )
