@@ -38,3 +38,224 @@ listeners=PLAINTEXT://0.0.0.0:9092,CONTROLLER://:9093
 advertised.listeners=PLAINTEXT://192.168.:9092<-Would be the culprit if it says localhost
 
 
+HDFS
+sudo apt update
+sudo apt install openjdk-17-jdk -y
+
+check java installation.
+/usr/lib/jvm/java-17-openjdk-amd64/bin/java -version
+
+install HDFS
+cd /opt
+
+sudo wget https://downloads.apache.org/hadoop/common/hadoop-3.5.0/hadoop-3.5.0.tar.gz
+
+sudo tar -xzf hadoop-3.5.0.tar.gz
+
+sudo mv hadoop-3.5.0 hadoop
+
+sudo chown -R tim:tim /opt/hadoop
+
+verify installation.
+/opt/hadoop/bin/hadoop version
+
+Setup HDFS
+nano /opt/hadoop/etc/hadoop/hadoop-env.sh
+# export JAVA_HOME=
+make sure this line looks like this.
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+and test.
+/opt/hadoop/bin/hadoop version
+
+nano /opt/hadoop/etc/hadoop/core-site.xml
+
+Replace content of file with.
+<?xml version="1.0"?>
+<configuration>
+    <property>
+        <name>fs.defaultFS</name>
+        <value>hdfs://192.168.87.173:9000</value><-Replace this with appropriate ip.
+    </property>
+</configuration>
+
+nano /opt/hadoop/etc/hadoop/hdfs-site.xml
+
+and replace content with
+<?xml version="1.0"?>
+<configuration>
+    <property>
+        <name>dfs.replication</name>
+        <value>1</value>
+    </property>
+
+    <property>
+        <name>dfs.namenode.name.dir</name>
+        <value>file:///opt/hadoop/data/namenode</value>
+    </property>
+
+    <property>
+        <name>dfs.datanode.data.dir</name>
+        <value>file:///opt/hadoop/data/datanode</value>
+    </property>
+
+    <property>
+        <name>dfs.namenode.rpc-address</name>
+        <value>192.168.87.173:9000</value>
+    </property>
+</configuration>
+
+mkdir -p /opt/hadoop/data/namenode
+mkdir -p /opt/hadoop/data/datanode
+
+check ownership.
+ls -ld /opt/hadoop/data/*
+
+/opt/hadoop/bin/hdfs namenode -format
+
+if you dont have a rsa key.
+ssh-keygen -t ed25519
+ssh-add ~/.ssh/id_ed25519
+
+/opt/hadoop/bin/hdfs --daemon start namenode
+/opt/hadoop/bin/hdfs --daemon start datanode
+/opt/hadoop/bin/hdfs --daemon start secondarynamenode
+jps
+
+Verify
+/opt/hadoop/bin/hdfs dfsadmin -report
+create a folder.
+/opt/hadoop/bin/hdfs dfs -mkdir -p /user/tim
+/opt/hadoop/bin/hdfs dfs -ls /
+
+Create a file.
+cd ~
+echo "Hello from Big Data HDFS!" > test.txt
+/opt/hadoop/bin/hdfs dfs -put test.txt /user/tim/
+/opt/hadoop/bin/hdfs dfs -cat /user/tim/test.txt
+
+Set space quota
+/opt/hadoop/bin/hdfs dfs -mkdir -p /project
+/opt/hadoop/bin/hdfs dfsadmin -setSpaceQuota 1g /project
+/opt/hadoop/bin/hdfs dfs -count -q -h /project
+
+Parquet.
+Parquet is not a filesystem, not in the biblical sense anyways,
+it is a fileformat. so well just convert the existing data generated
+into .parquet instead of csv.
+
+sudo apt install python3-pip python3-venv -y
+
+make a project folder.
+and cd into it, then.
+
+python3 -m venv ~/parquet-env
+source ~/parquet-env/bin/activate
+pip install pyarrow
+
+nano convert.py
+insert
+
+"import pyarrow as pa
+import pyarrow.csv as csv
+import pyarrow.parquet as parquet
+
+files = [
+    "weather_history",
+    "predictions_history"
+]
+
+for filename in files:
+    print(f"Converting {filename}.csv...")
+
+    reader = csv.open_csv(
+        f"{filename}.csv",
+        read_options=csv.ReadOptions(
+            block_size=10 * 1024 * 1024  # 10 MB batches
+        )
+    )
+
+    writer = None
+
+    for batch in reader:
+        if writer is None:
+            writer = parquet.ParquetWriter(
+                f"{filename}.parquet",
+                batch.schema,
+                compression="snappy"
+            )
+
+        writer.write_batch(batch)
+
+    if writer:
+        writer.close()
+
+    print(f"Finished {filename}.parquet")
+
+print("All conversions completed!")"
+
+/opt/hadoop/bin/hdfs dfs -get /project/weather_history.csv ~/git/parquet/
+/opt/hadoop/bin/hdfs dfs -get /project/predictions_history.csv ~/git/parquet/
+
+Then execute the python program.
+python3 convert.py
+
+delete old files.
+/opt/hadoop/bin/hdfs dfs -rm /project/weather_history.csv
+/opt/hadoop/bin/hdfs dfs -rm /project/predictions_history.csv
+
+Upload new files.
+/opt/hadoop/bin/hdfs dfs -put ~/git/parquet/weather_history.parquet /project/
+/opt/hadoop/bin/hdfs dfs -put ~/git/parquet/predictions_history.parquet /project/
+
+
+Hbase
+Install
+cd /opt
+
+sudo wget https://downloads.apache.org/hbase/2.6.7/hbase-2.6.7-hadoop3-bin.tar.gz
+
+sudo tar -xzf hbase-2.6.7-hadoop3-bin.tar.gz
+
+sudo mv hbase-2.6.7-hadoop3 hbase
+
+sudo chown -R tim:tim /opt/hbase
+
+nano /opt/hbase/conf/hbase-env.sh
+make sure
+export JAVA_HOME
+looks like this.
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+uncomment.
+export HBASE_MANAGES_ZK=true
+Add this to the bottom of the .sh file.
+export HADOOP_HOME=/opt/hadoop
+export HBASE_CLASSPATH=/opt/hadoop/etc/hadoop
+
+save and exit.
+
+nano /opt/hbase/conf/hbase-site.xml
+Replace content with.
+<?xml version="1.0"?>
+<configuration>
+
+    <property>
+        <name>hbase.rootdir</name>
+        <value>hdfs://192.168.87.173:9000/hbase</value>
+    </property>
+
+    <property>
+        <name>hbase.cluster.distributed</name>
+        <value>false</value>
+    </property>
+
+    <property>
+        <name>hbase.unsafe.stream.capability.enforce</name>
+        <value>false</value>
+    </property>
+
+</configuration>
+Save and exit.
+
+start hbase
+/opt/hbase/bin/start-hbase.sh
