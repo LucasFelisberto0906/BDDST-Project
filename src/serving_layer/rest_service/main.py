@@ -1,6 +1,7 @@
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Query
 from kafka import KafkaConsumer
 from kafka.errors import KafkaError
+import phoenixdb
 import json
 import asyncio
 from datetime import datetime
@@ -22,6 +23,20 @@ consumer_thread = None
 
 
 # --------------------------------
+# PHOENIX CONNECTION
+# --------------------------------
+
+PHOENIX_URL = "http://192.168.87.173:8765/"
+
+
+def get_phoenix_connection():
+    return phoenixdb.connect(
+        PHOENIX_URL,
+        autocommit=True
+    )
+
+
+# --------------------------------
 # KAFKA CONSUMER
 # --------------------------------
 
@@ -29,14 +44,14 @@ def consume_kafka():
     global latest_weather
 
     consumer = KafkaConsumer(
-        'test',
-        bootstrap_servers='localhost:9092',
+        'weather',
+        bootstrap_servers='192.168.87.173:9092',
         auto_offset_reset='earliest',
         enable_auto_commit=True,
         group_id='weather-group'
     )
 
-    print("Kafka consumer started. Listening to topic: test")
+    print("Kafka consumer started. Listening to topic: weather")
 
     try:
         while not stop_event.is_set():
@@ -56,7 +71,6 @@ def consume_kafka():
                         if not decoded:
                             continue
 
-                        # Try to decode JSON
                         try:
                             weather_data = json.loads(decoded)
 
@@ -64,7 +78,6 @@ def consume_kafka():
                             print(f"Non-JSON Kafka message: {decoded}")
                             weather_data = decoded
 
-                        # Update latest weather data
                         with weather_lock:
                             latest_weather = weather_data
 
@@ -181,19 +194,60 @@ async def get_predictions():
 
 
 # --------------------------------
-# HISTORICAL DATA
+# HISTORICAL DATA - PHOENIX / HBASE
 # --------------------------------
 
 @app.get("/historical")
-async def get_historical():
+def get_historical(
+    limit: int = Query(default=1000, ge=1, le=10000)
+):
 
-    return {
-        "records": [
-            {"temperature": 17.2},
-            {"temperature": 18.1},
-            {"temperature": 19.3}
-        ]
-    }
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_phoenix_connection()
+        cursor = connection.cursor()
+
+        cursor.execute(f"""
+            SELECT
+                ROWKEY,
+                "measurements"."temperature",
+                "measurements"."humidity"
+            FROM "weather"
+            ORDER BY ROWKEY
+            LIMIT {limit}
+        """)
+
+        rows = cursor.fetchall()
+
+        records = []
+
+        for row in rows:
+
+            records.append({
+                "location": row[0],
+                "temperature": float(row[1]) if row[1] is not None else None,
+                "humidity": float(row[2]) if row[2] is not None else None
+            })
+
+        return {
+            "count": len(records),
+            "records": records
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Phoenix query failed: {str(e)}"
+        )
+
+    finally:
+        if cursor:
+            cursor.close()
+
+        if connection:
+            connection.close()
 
 
 # --------------------------------
@@ -233,9 +287,9 @@ async def consume_predictions():
 # --------------------------------
 
 @app.get("/consume_historical")
-async def consume_historical():
+async def consume_historical(limit: int = Query(default=1000, ge=1, le=10000)):
 
-    return await get_historical()
+    return get_historical(limit)
 
 
 # --------------------------------
@@ -248,6 +302,6 @@ if __name__ == "__main__":
 
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host="0.0.0.0",
         port=8000
     )
