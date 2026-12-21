@@ -1,0 +1,13 @@
+# Apache Spark 3.5.6
+# Bitnami Helm chart version: 9.4.1
+
+global:
+  security:
+    allowInsecureImages: true
+
+image:
+  repository: bitnamilegacy/spark
+  tag: 3.5.6-debian-12-r0
+
+worker:
+  replicaCount: 2

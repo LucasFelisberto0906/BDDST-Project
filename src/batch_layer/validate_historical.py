@@ -49,4 +49,28 @@ print(f"Duplicate keys: {duplicates}")
 null_records = df.count() - df.dropna().count()
 print(f"Records containing null values: {null_records}")
 
+
+# Enforce data-quality requirements
+if record_count == 0:
+    raise ValueError("Validation failed: Dataset is empty.")
+
+if duplicates > 0:
+    raise ValueError("Validation failed: Duplicate keys detected.")
+
+if null_records > 0:
+    raise ValueError("Validation failed: Missing values detected.")
+
+# Verify expected electricity regions
+actual_regions = {
+    row["PriceArea"]
+    for row in df.select("PriceArea").distinct().collect()
+}
+
+if actual_regions != {"DK1", "DK2"}:
+    raise ValueError(
+        f"Validation failed: Unexpected regions {actual_regions}"
+    )
+
+print("\n--- All Data Quality Checks Passed ---")
+
 spark.stop()
