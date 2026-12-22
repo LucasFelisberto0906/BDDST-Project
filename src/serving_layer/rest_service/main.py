@@ -249,6 +249,61 @@ def get_historical(
         if connection:
             connection.close()
 
+# --------------------------------
+# Electricity
+# --------------------------------
+@app.get("/electricity")
+def get_electricity(
+    from_date: datetime = Query(alias="from"),
+    to_date: datetime = Query(alias="to"),
+    area: str = "DK1"
+):
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_phoenix_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                TIMEUTC,
+                PRICEAREA,
+                DAYAHEADPRICEEUR,
+                DAYAHEADPRICEDKK
+            FROM ENERGINET_PRICES
+            WHERE TIMEUTC >= ?
+              AND TIMEUTC < ?
+              AND PRICEAREA = ?
+            ORDER BY TIMEUTC
+        """, (from_date, to_date, area))
+
+        rows = cursor.fetchall()
+
+        records = [
+            {
+                "timestamp": row[0].isoformat() if row[0] else None,
+                "price_area": row[1],
+                "price_eur": row[2],
+                "price_dkk": row[3]
+            }
+            for row in rows
+        ]
+
+        return {
+            "count": len(records),
+            "records": records
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection:
+            connection.close()
+
 
 # --------------------------------
 # ROOT
