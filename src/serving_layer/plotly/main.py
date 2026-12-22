@@ -1,10 +1,9 @@
 import json
 import threading
-
+from datetime import datetime, timedelta
 import requests
 import websocket
-
-from dash import Dash, dcc, html, Input, Output
+from dash import Dash, dcc, html, Input, Output, State, ctx
 import plotly.graph_objects as go
 
 
@@ -48,9 +47,39 @@ class WeatherDashboard:
             html.H2("AI Predictions"),
             html.Div(id="prediction-data"),
 
-            # Historical graph
+            # Historical temperature graph
             html.H2("Historical Temperature"),
             dcc.Graph(id="historical-graph"),
+
+            # Electricity prices
+            html.H2("Electricity Prices"),
+
+            # Selected electricity date range
+            dcc.Store(
+                id="electricity-range",
+                data=7
+            ),
+
+            # Electricity range buttons
+            html.Div([
+
+                html.Button(
+                    f"{days} Day{'s' if days > 1 else ''}",
+                    id=f"electricity-{days}-day",
+                    n_clicks=0,
+                    style={
+                        "margin": "5px",
+                        "padding": "10px 20px",
+                        "cursor": "pointer"
+                    }
+                )
+
+                for days in range(1, 8)
+
+            ]),
+
+            # Electricity graph
+            dcc.Graph(id="electricity-graph"),
 
             # Update live weather every second
             dcc.Interval(
@@ -59,7 +88,7 @@ class WeatherDashboard:
                 n_intervals=0
             ),
 
-            # Update predictions and history every 5 seconds
+            # Update predictions and graphs every 5 seconds
             dcc.Interval(
                 id="data-refresh",
                 interval=5000,
@@ -166,13 +195,41 @@ class WeatherDashboard:
             print("Historical API error:", error)
             return None
 
+    def get_electricity(self, days=7):
+
+        try:
+            # End of the currently imported dataset
+            end_date = datetime(2026, 8, 8, 0, 0)
+
+            start_date = end_date - timedelta(days=days)
+
+            response = requests.get(
+                f"{self.api_url}/electricity",
+                params={
+                    "from": start_date.isoformat(),
+                    "to": end_date.isoformat(),
+                    "area": "DK1"
+                },
+                timeout=10
+            )
+
+            response.raise_for_status()
+            return response.json()
+
+        except requests.RequestException as error:
+            print("Electricity API error:", error)
+            return None
+
     # --------------------------------------------------
     # DASH CALLBACKS
     # --------------------------------------------------
 
     def setup_callbacks(self):
 
-        # Update live weather using WebSocket data
+        # ----------------------------------------------
+        # UPDATE LIVE WEATHER
+        # ----------------------------------------------
+
         @self.app.callback(
             Output("weather-data", "children"),
             Input("weather-refresh", "n_intervals")
@@ -201,7 +258,35 @@ class WeatherDashboard:
 
             ])
 
-        # Update predictions and historical graph using REST
+        # ----------------------------------------------
+        # UPDATE ELECTRICITY DATE RANGE
+        # ----------------------------------------------
+
+        @self.app.callback(
+            Output("electricity-range", "data"),
+
+            *[
+                Input(f"electricity-{days}-day", "n_clicks")
+                for days in range(1, 8)
+            ],
+
+            prevent_initial_call=True
+        )
+        def select_electricity_range(*args):
+
+            button = ctx.triggered_id
+
+            if button:
+                days = int(button.split("-")[1])
+                print(f"Electricity range selected: {days} days")
+                return days
+
+            return 7
+
+        # ----------------------------------------------
+        # UPDATE PREDICTIONS AND TEMPERATURE GRAPH
+        # ----------------------------------------------
+
         @self.app.callback(
             Output("prediction-data", "children"),
             Output("historical-graph", "figure"),
@@ -213,6 +298,7 @@ class WeatherDashboard:
             prediction = self.get_predictions()
 
             if prediction:
+
                 prediction_display = html.Div([
 
                     html.P(
@@ -226,13 +312,14 @@ class WeatherDashboard:
                     )
 
                 ])
+
             else:
                 prediction_display = "Prediction data unavailable"
 
             # Get historical data
             historical = self.get_historical()
 
-            figure = go.Figure()
+            temperature_figure = go.Figure()
 
             if historical:
 
@@ -245,20 +332,77 @@ class WeatherDashboard:
                     and "temperature" in record
                 ]
 
-                figure.add_trace(go.Scatter(
+                temperature_figure.add_trace(go.Scatter(
                     x=list(range(len(temperatures))),
                     y=temperatures,
                     mode="lines+markers",
                     name="Temperature"
                 ))
 
-            figure.update_layout(
+            temperature_figure.update_layout(
                 title="Historical Temperature",
                 xaxis_title="Measurement",
                 yaxis_title="Temperature (°C)"
             )
 
-            return prediction_display, figure
+            return prediction_display, temperature_figure
+
+        # ----------------------------------------------
+        # UPDATE ELECTRICITY GRAPH
+        # ----------------------------------------------
+
+        @self.app.callback(
+            Output("electricity-graph", "figure"),
+
+            Input("electricity-range", "data"),
+            Input("data-refresh", "n_intervals")
+        )
+        def update_electricity_graph(days, n):
+
+            if days is None:
+                days = 7
+
+            electricity = self.get_electricity(days)
+
+            figure = go.Figure()
+
+            if electricity:
+
+                records = electricity.get("records", [])
+
+                timestamps = [
+                    record["timestamp"]
+                    for record in records
+                    if record.get("timestamp") is not None
+                ]
+
+                prices = [
+                    record["price_dkk"]
+                    for record in records
+                    if record.get("timestamp") is not None
+                ]
+
+                figure.add_trace(go.Bar(
+                    x=timestamps,
+                    y=prices,
+                    name="Day-Ahead Price",
+                    hovertemplate=(
+                        "Time: %{x}<br>"
+                        "Price: %{y:.2f} DKK/MWh"
+                        "<extra></extra>"
+                    )
+                ))
+
+            figure.update_layout(
+                title=f"Electricity Day-Ahead Prices (DK1) - {days} Days",
+                xaxis_title="Timestamp",
+                yaxis_title="Price (DKK/MWh)",
+                xaxis=dict(
+                    tickangle=-45
+                )
+            )
+
+            return figure
 
     # --------------------------------------------------
     # START DASHBOARD
