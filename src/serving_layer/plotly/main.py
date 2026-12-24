@@ -1,25 +1,26 @@
 import json
 import threading
 from datetime import datetime, timedelta
+
 import requests
 import websocket
-from dash import Dash, dcc, html, Input, Output, State, ctx
+
+from dash import Dash, dcc, html, Input, Output, ctx
 import plotly.graph_objects as go
 
 
 class WeatherDashboard:
 
     def __init__(self):
+
         self.api_url = "http://127.0.0.1:8000"
         self.websocket_url = "ws://127.0.0.1:8000/ws/weather"
 
         self.app = Dash(__name__)
 
-        # Store the latest weather received from WebSocket
         self.latest_weather = None
         self.weather_lock = threading.Lock()
 
-        # WebSocket thread control
         self.stop_event = threading.Event()
         self.websocket_thread = None
 
@@ -36,31 +37,25 @@ class WeatherDashboard:
 
             html.H1("Big Data Weather Dashboard"),
 
-            # Live weather
             html.H2("Live Weather"),
             html.Div(
                 id="weather-data",
                 children="Waiting for weather data..."
             ),
 
-            # AI predictions
             html.H2("AI Predictions"),
             html.Div(id="prediction-data"),
 
-            # Historical temperature graph
             html.H2("Historical Temperature"),
             dcc.Graph(id="historical-graph"),
 
-            # Electricity prices
             html.H2("Electricity Prices"),
 
-            # Selected electricity date range
             dcc.Store(
                 id="electricity-range",
                 data=7
             ),
 
-            # Electricity range buttons
             html.Div([
 
                 html.Button(
@@ -78,17 +73,17 @@ class WeatherDashboard:
 
             ]),
 
-            # Electricity graph
             dcc.Graph(id="electricity-graph"),
 
-            # Update live weather every second
+            html.H2("Energy Production"),
+            dcc.Graph(id="production-graph"),
+
             dcc.Interval(
                 id="weather-refresh",
                 interval=1000,
                 n_intervals=0
             ),
 
-            # Update predictions and graphs every 5 seconds
             dcc.Interval(
                 id="data-refresh",
                 interval=5000,
@@ -107,10 +102,12 @@ class WeatherDashboard:
             weather = json.loads(message)
 
             if isinstance(weather, dict):
+
                 with self.weather_lock:
                     self.latest_weather = weather
 
                 print("Received weather:", weather)
+
             else:
                 print("Unexpected weather format:", weather)
 
@@ -139,7 +136,6 @@ class WeatherDashboard:
                     on_close=self.on_close
                 )
 
-                # Automatically reconnect after connection loss
                 ws.run_forever(
                     ping_interval=20,
                     ping_timeout=10
@@ -149,6 +145,7 @@ class WeatherDashboard:
                 print("WebSocket connection failed:", error)
 
             if not self.stop_event.is_set():
+
                 print("Reconnecting to WebSocket in 5 seconds...")
                 self.stop_event.wait(5)
 
@@ -198,9 +195,7 @@ class WeatherDashboard:
     def get_electricity(self, days=7):
 
         try:
-            # End of the currently imported dataset
             end_date = datetime(2026, 8, 8, 0, 0)
-
             start_date = end_date - timedelta(days=days)
 
             response = requests.get(
@@ -218,6 +213,29 @@ class WeatherDashboard:
 
         except requests.RequestException as error:
             print("Electricity API error:", error)
+            return None
+
+    def get_production(self, days=7):
+
+        try:
+            end_date = datetime(2026, 8, 8, 0, 0)
+            start_date = end_date - timedelta(days=days)
+
+            response = requests.get(
+                f"{self.api_url}/production",
+                params={
+                    "from": start_date.isoformat(),
+                    "to": end_date.isoformat(),
+                    "area": "DK1"
+                },
+                timeout=10
+            )
+
+            response.raise_for_status()
+            return response.json()
+
+        except requests.RequestException as error:
+            print("Production API error:", error)
             return None
 
     # --------------------------------------------------
@@ -294,7 +312,6 @@ class WeatherDashboard:
         )
         def update_dashboard(n):
 
-            # Get AI predictions
             prediction = self.get_predictions()
 
             if prediction:
@@ -316,7 +333,6 @@ class WeatherDashboard:
             else:
                 prediction_display = "Prediction data unavailable"
 
-            # Get historical data
             historical = self.get_historical()
 
             temperature_figure = go.Figure()
@@ -329,7 +345,7 @@ class WeatherDashboard:
                     record["temperature"]
                     for record in records
                     if isinstance(record, dict)
-                    and "temperature" in record
+                    and record.get("temperature") is not None
                 ]
 
                 temperature_figure.add_trace(go.Scatter(
@@ -353,7 +369,6 @@ class WeatherDashboard:
 
         @self.app.callback(
             Output("electricity-graph", "figure"),
-
             Input("electricity-range", "data"),
             Input("data-refresh", "n_intervals")
         )
@@ -382,10 +397,11 @@ class WeatherDashboard:
                     if record.get("timestamp") is not None
                 ]
 
-                figure.add_trace(go.Bar(
+                figure.add_trace(go.Scatter(
                     x=timestamps,
                     y=prices,
                     name="Day-Ahead Price",
+                    mode="lines",
                     hovertemplate=(
                         "Time: %{x}<br>"
                         "Price: %{y:.2f} DKK/MWh"
@@ -397,9 +413,104 @@ class WeatherDashboard:
                 title=f"Electricity Day-Ahead Prices (DK1) - {days} Days",
                 xaxis_title="Timestamp",
                 yaxis_title="Price (DKK/MWh)",
-                xaxis=dict(
-                    tickangle=-45
-                )
+                xaxis=dict(tickangle=-45)
+            )
+
+            return figure
+
+        # ----------------------------------------------
+        # UPDATE PRODUCTION GRAPH
+        # ----------------------------------------------
+
+        @self.app.callback(
+            Output("production-graph", "figure"),
+            Input("electricity-range", "data"),
+            Input("data-refresh", "n_intervals")
+        )
+        def update_production_graph(days, n):
+
+            if days is None:
+                days = 7
+
+            production = self.get_production(days)
+
+            figure = go.Figure()
+
+            if production:
+
+                records = production.get("records", [])
+
+                records = [
+                    record for record in records
+                    if record.get("timestamp") is not None
+                ]
+
+                timestamps = [
+                    record["timestamp"]
+                    for record in records
+                ]
+
+                # Wind production: offshore + onshore
+                wind = [
+                    sum(
+                        record.get(column) or 0
+                        for column in [
+                            "offshore_wind_lt100mw_mwh",
+                            "offshore_wind_ge100mw_mwh",
+                            "onshore_wind_lt50kw_mwh",
+                            "onshore_wind_ge50kw_mwh"
+                        ]
+                    )
+                    for record in records
+                ]
+
+                # Solar production
+                solar = [
+                    sum(
+                        record.get(column) or 0
+                        for column in [
+                            "solar_power_lt10kw_mwh",
+                            "solar_power_ge10_lt40kw_mwh",
+                            "solar_power_ge40kw_mwh",
+                            "solar_power_self_consumption_mwh"
+                        ]
+                    )
+                    for record in records
+                ]
+
+                # Central power production
+                central = [
+                    record.get("central_power_mwh")
+                    for record in records
+                ]
+
+                figure.add_trace(go.Scatter(
+                    x=timestamps,
+                    y=wind,
+                    name="Wind Production",
+                    mode="lines"
+                ))
+
+                figure.add_trace(go.Scatter(
+                    x=timestamps,
+                    y=solar,
+                    name="Solar Production",
+                    mode="lines"
+                ))
+
+                figure.add_trace(go.Scatter(
+                    x=timestamps,
+                    y=central,
+                    name="Central Power",
+                    mode="lines"
+                ))
+
+            figure.update_layout(
+                title=f"Energy Production (DK1) - {days} Days",
+                xaxis_title="Timestamp",
+                yaxis_title="Production (MWh)",
+                xaxis=dict(tickangle=-45),
+                hovermode="x unified"
             )
 
             return figure

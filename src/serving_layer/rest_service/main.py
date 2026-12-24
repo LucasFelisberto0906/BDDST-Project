@@ -304,6 +304,93 @@ def get_electricity(
         if connection:
             connection.close()
 
+# --------------------------------
+# Production
+# --------------------------------
+# --------------------------------
+# Energy Production and Consumption
+# --------------------------------
+
+@app.get("/production")
+def get_production(
+    from_date: datetime = Query(alias="from"),
+    to_date: datetime = Query(alias="to"),
+    area: str = "DK1"
+):
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_phoenix_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                HOURUTC,
+                PRICEAREA,
+                CENTRALPOWERMWH,
+                LOCALPOWERMWH,
+                COMMERCIALPOWERMWH,
+                LOCALPOWERSELFCONMWH,
+                OFFSHOREWINDLT100MW_MWH,
+                OFFSHOREWINDGE100MW_MWH,
+                ONSHOREWINDLT50KW_MWH,
+                ONSHOREWINDGE50KW_MWH,
+                HYDROPOWERMWH,
+                SOLARPOWLT10KW_MWH,
+                SOLARPOWGE10LT40KW_MWH,
+                SOLARPOWGE40KW_MWH,
+                SOLARPOWERSELFCONMWH,
+                GROSSCONSUMPTIONMWH,
+                POWERTOHEATMWH
+            FROM ENERGINET_PRODUCTION
+            WHERE HOURUTC >= ?
+              AND HOURUTC < ?
+              AND PRICEAREA = ?
+            ORDER BY HOURUTC
+        """, (from_date, to_date, area))
+
+        rows = cursor.fetchall()
+
+        records = [
+            {
+                "timestamp": row[0].isoformat() if row[0] else None,
+                "price_area": row[1],
+                "central_power_mwh": row[2],
+                "local_power_mwh": row[3],
+                "commercial_power_mwh": row[4],
+                "local_power_self_consumption_mwh": row[5],
+                "offshore_wind_lt100mw_mwh": row[6],
+                "offshore_wind_ge100mw_mwh": row[7],
+                "onshore_wind_lt50kw_mwh": row[8],
+                "onshore_wind_ge50kw_mwh": row[9],
+                "hydro_power_mwh": row[10],
+                "solar_power_lt10kw_mwh": row[11],
+                "solar_power_ge10_lt40kw_mwh": row[12],
+                "solar_power_ge40kw_mwh": row[13],
+                "solar_power_self_consumption_mwh": row[14],
+                "gross_consumption_mwh": row[15],
+                "power_to_heat_mwh": row[16]
+            }
+            for row in rows
+        ]
+
+        return {
+            "count": len(records),
+            "records": records
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Production query failed: {str(e)}"
+        )
+
+    finally:
+        if cursor:
+            cursor.close()
+        if connection:
+            connection.close()
 
 # --------------------------------
 # ROOT
