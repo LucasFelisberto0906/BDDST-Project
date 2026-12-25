@@ -7,6 +7,7 @@ import websocket
 
 from dash import Dash, dcc, html, Input, Output, ctx
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 
 class WeatherDashboard:
@@ -46,9 +47,6 @@ class WeatherDashboard:
             html.H2("AI Predictions"),
             html.Div(id="prediction-data"),
 
-            html.H2("Historical Temperature"),
-            dcc.Graph(id="historical-graph"),
-
             html.H2("Electricity Prices"),
 
             dcc.Store(
@@ -78,6 +76,9 @@ class WeatherDashboard:
             html.H2("Energy Production"),
             dcc.Graph(id="production-graph"),
 
+            html.H2("Energy and Weather"),
+            dcc.Graph(id="historical-graph"),
+
             dcc.Interval(
                 id="weather-refresh",
                 interval=1000,
@@ -89,6 +90,8 @@ class WeatherDashboard:
                 interval=5000,
                 n_intervals=0
             )
+
+
 
         ])
 
@@ -177,19 +180,27 @@ class WeatherDashboard:
             print("Prediction API error:", error)
             return None
 
-    def get_historical(self):
+    def get_energy_weather(self, days=7):
 
         try:
+            end_date = datetime(2026, 8, 2, 0, 0)
+            start_date = end_date - timedelta(days=days)
+
             response = requests.get(
-                f"{self.api_url}/historical",
-                timeout=5
+                f"{self.api_url}/energy-weather",
+                params={
+                    "from": start_date.isoformat(),
+                    "to": end_date.isoformat(),
+                    "area": "DK1"
+                },
+                timeout=10
             )
 
             response.raise_for_status()
             return response.json()
 
         except requests.RequestException as error:
-            print("Historical API error:", error)
+            print("Energy/weather API error:", error)
             return None
 
     def get_electricity(self, days=7):
@@ -296,21 +307,29 @@ class WeatherDashboard:
 
             if button:
                 days = int(button.split("-")[1])
-                print(f"Electricity range selected: {days} days")
+                print(f"Date range selected: {days} days")
                 return days
 
             return 7
 
         # ----------------------------------------------
-        # UPDATE PREDICTIONS AND TEMPERATURE GRAPH
+        # UPDATE PREDICTIONS AND ENERGY/WEATHER GRAPH
         # ----------------------------------------------
 
         @self.app.callback(
             Output("prediction-data", "children"),
             Output("historical-graph", "figure"),
-            Input("data-refresh", "n_intervals")
+            Input("data-refresh", "n_intervals"),
+            Input("electricity-range", "data")
         )
-        def update_dashboard(n):
+        def update_dashboard(n, days):
+
+            if days is None:
+                days = 7
+
+            # ------------------------------------------
+            # AI PREDICTIONS
+            # ------------------------------------------
 
             prediction = self.get_predictions()
 
@@ -333,35 +352,149 @@ class WeatherDashboard:
             else:
                 prediction_display = "Prediction data unavailable"
 
-            historical = self.get_historical()
+            # ------------------------------------------
+            # ENERGY AND WEATHER DATA
+            # ------------------------------------------
 
-            temperature_figure = go.Figure()
+            data = self.get_energy_weather(days)
 
-            if historical:
+            figure = make_subplots(specs=[[{"secondary_y": True}]])
 
-                records = historical.get("records", [])
+            if data:
 
-                temperatures = [
-                    record["temperature"]
-                    for record in records
-                    if isinstance(record, dict)
-                    and record.get("temperature") is not None
+                records = data.get("records", [])
+
+                records = [
+                    record for record in records
+                    if record.get("timestamp") is not None
                 ]
 
-                temperature_figure.add_trace(go.Scatter(
-                    x=list(range(len(temperatures))),
-                    y=temperatures,
-                    mode="lines+markers",
-                    name="Temperature"
-                ))
+                timestamps = [
+                    record["timestamp"]
+                    for record in records
+                ]
 
-            temperature_figure.update_layout(
-                title="Historical Temperature",
-                xaxis_title="Measurement",
-                yaxis_title="Temperature (°C)"
+                # Weather measurements
+
+                temperature = [
+                    record.get("temperature_c")
+                    for record in records
+                ]
+
+                wind_speed = [
+                    record.get("wind_speed_ms")
+                    for record in records
+                ]
+
+                # Energy measurements
+
+                wind_production = [
+                    record.get("wind_production_mwh")
+                    for record in records
+                ]
+
+                solar_production = [
+                    record.get("solar_production_mwh")
+                    for record in records
+                ]
+
+                gross_consumption = [
+                    record.get("gross_consumption_mwh")
+                    for record in records
+                ]
+
+                # --------------------------------------
+                # WEATHER TRACES - PRIMARY Y AXIS
+                # --------------------------------------
+
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=temperature,
+                        name="Temperature",
+                        mode="lines",
+                        connectgaps=False
+                    ),
+                    secondary_y=False
+                )
+
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=wind_speed,
+                        name="Wind Speed",
+                        mode="lines",
+                        connectgaps=False
+                    ),
+                    secondary_y=False
+                )
+
+                # --------------------------------------
+                # ENERGY TRACES - SECONDARY Y AXIS
+                # --------------------------------------
+
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=wind_production,
+                        name="Wind Production",
+                        mode="lines",
+                        connectgaps=False
+                    ),
+                    secondary_y=True
+                )
+
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=solar_production,
+                        name="Solar Production",
+                        mode="lines",
+                        connectgaps=False
+                    ),
+                    secondary_y=True
+                )
+
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=gross_consumption,
+                        name="Gross Consumption",
+                        mode="lines",
+                        connectgaps=False
+                    ),
+                    secondary_y=True
+                )
+
+            # ------------------------------------------
+            # GRAPH LAYOUT
+            # ------------------------------------------
+
+            figure.update_layout(
+                title=f"Energy and Weather Correlation (DK1) - {days} Days",
+                xaxis_title="Timestamp",
+                hovermode="x unified",
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.02,
+                    xanchor="left",
+                    x=0
+                ),
+                xaxis=dict(tickangle=-45)
             )
 
-            return prediction_display, temperature_figure
+            figure.update_yaxes(
+                title_text="Weather",
+                secondary_y=False
+            )
+
+            figure.update_yaxes(
+                title_text="Energy (MWh)",
+                secondary_y=True
+            )
+
+            return prediction_display, figure
 
         # ----------------------------------------------
         # UPDATE ELECTRICITY GRAPH
@@ -451,6 +584,7 @@ class WeatherDashboard:
                 ]
 
                 # Wind production: offshore + onshore
+
                 wind = [
                     sum(
                         record.get(column) or 0
@@ -465,6 +599,7 @@ class WeatherDashboard:
                 ]
 
                 # Solar production
+
                 solar = [
                     sum(
                         record.get(column) or 0
@@ -479,6 +614,7 @@ class WeatherDashboard:
                 ]
 
                 # Central power production
+
                 central = [
                     record.get("central_power_mwh")
                     for record in records
