@@ -1,0 +1,59 @@
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: datanode
+spec:
+  type: ClusterIP
+  selector:
+    app: datanode
+  ports:
+    - name: datanode
+      port: 9864
+      targetPort: 9864
+      protocol: TCP
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: datanode
+spec:
+  serviceName: datanode
+  replicas: 3
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app: datanode
+  template:
+    metadata:
+      labels:
+        app: datanode
+    spec:
+      containers:
+        - name: datanode
+          image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SERVICE_PRECONDITION
+              value: "namenode:9870"
+          envFrom:
+            - configMapRef:
+                name: hadoop-config
+          ports:
+            - containerPort: 9864
+          volumeMounts:
+            - name: hadoop-datanode-storage
+              mountPath: /hadoop/dfs/data
+  volumeClaimTemplates:
+    - metadata:
+        name: hadoop-datanode-storage
+      spec:
+        storageClassName: microk8s-hostpath
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
