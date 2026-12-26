@@ -27,6 +27,7 @@ consumer_thread = None
 # PHOENIX CONNECTION
 # --------------------------------
 
+#PHOENIX_URL = "http://phoenix-queryserver:8765/"
 PHOENIX_URL = "http://192.168.87.173:8765/"
 
 
