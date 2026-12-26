@@ -27,3 +27,5 @@ __pycache__/
 # Operating systems
 .DS_Store
 Thumbs.db
+# Java build artifacts
+*.class
