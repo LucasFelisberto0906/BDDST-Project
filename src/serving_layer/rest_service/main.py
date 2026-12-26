@@ -4,6 +4,7 @@ from kafka.errors import KafkaError
 import phoenixdb
 import json
 import asyncio
+import os
 from datetime import datetime
 from threading import Thread, Lock, Event
 
@@ -27,8 +28,10 @@ consumer_thread = None
 # PHOENIX CONNECTION
 # --------------------------------
 
-#PHOENIX_URL = "http://phoenix-queryserver:8765/"
-PHOENIX_URL = "http://192.168.87.173:8765/"
+PHOENIX_URL = os.getenv(
+    "PHOENIX_URL",
+    "http://localhost:8765/"
+)
 
 
 def get_phoenix_connection():
@@ -53,7 +56,10 @@ def consume_kafka():
 
         consumer = KafkaConsumer(
             'weather',
-            bootstrap_servers='192.168.87.173:9092',
+            bootstrap_servers=os.getenv(
+                "KAFKA_BOOTSTRAP_SERVERS",
+                "localhost:9092"
+            ),
             auto_offset_reset='earliest',
             enable_auto_commit=True,
             group_id='weather-group'

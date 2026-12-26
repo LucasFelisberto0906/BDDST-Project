@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rest-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rest-service
+  template:
+    metadata:
+      labels:
+        app: rest-service
+    spec:
+      containers:
+        - name: rest-service
+          image: docker.io/bitnamilegacy/spark:3.5.6-debian-12-r0
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -ec
+          args:
+            - |
+              python3 -m venv /tmp/rest-venv
+              source /tmp/rest-venv/bin/activate
+
+              pip install --no-cache-dir --only-binary=:all: \
+                -r /app/requirements.txt
+
+              pip install --no-cache-dir --no-deps \
+                phoenixdb==1.2.0
+
+              python /app/patch_phoenix.py
+
+              cd /app
+
+              exec python -m uvicorn main:app \
+                --host 0.0.0.0 --port 8000
+          env:
+            - name: PHOENIX_URL
+              value: "http://phoenix-queryserver:8765/"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "localhost:9092"
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: TZ
+              value: "UTC"
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          volumeMounts:
+            - name: application-code
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: application-code
+          configMap:
+            name: rest-service-code
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rest-service
+spec:
+  type: ClusterIP
+  selector:
+    app: rest-service
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
