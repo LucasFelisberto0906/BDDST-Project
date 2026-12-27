@@ -7,6 +7,7 @@ import asyncio
 from datetime import datetime
 from threading import Thread, Lock, Event
 
+
 app = FastAPI(title="Big Data REST Service")
 
 
@@ -26,10 +27,12 @@ consumer_thread = None
 # PHOENIX CONNECTION
 # --------------------------------
 
+#PHOENIX_URL = "http://phoenix-queryserver:8765/"
 PHOENIX_URL = "http://192.168.87.173:8765/"
 
 
 def get_phoenix_connection():
+
     return phoenixdb.connect(
         PHOENIX_URL,
         autocommit=True
@@ -41,19 +44,23 @@ def get_phoenix_connection():
 # --------------------------------
 
 def consume_kafka():
+
     global latest_weather
 
-    consumer = KafkaConsumer(
-        'weather',
-        bootstrap_servers='192.168.87.173:9092',
-        auto_offset_reset='earliest',
-        enable_auto_commit=True,
-        group_id='weather-group'
-    )
-
-    print("Kafka consumer started. Listening to topic: weather")
+    consumer = None
 
     try:
+
+        consumer = KafkaConsumer(
+            'weather',
+            bootstrap_servers='192.168.87.173:9092',
+            auto_offset_reset='earliest',
+            enable_auto_commit=True,
+            group_id='weather-group'
+        )
+
+        print("Kafka consumer started. Listening to topic: weather")
+
         while not stop_event.is_set():
 
             messages = consumer.poll(timeout_ms=1000)
@@ -66,6 +73,7 @@ def consume_kafka():
                         continue
 
                     try:
+
                         decoded = message.value.decode('utf-8').strip()
 
                         if not decoded:
@@ -89,8 +97,14 @@ def consume_kafka():
     except KafkaError as e:
         print(f"Kafka error: {e}")
 
+    except Exception as e:
+        print(f"Kafka consumer error: {e}")
+
     finally:
-        consumer.close()
+
+        if consumer is not None:
+            consumer.close()
+
         print("Kafka consumer stopped.")
 
 
@@ -100,6 +114,7 @@ def consume_kafka():
 
 @app.on_event("startup")
 async def startup_event():
+
     global consumer_thread
 
     stop_event.clear()
@@ -118,6 +133,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
+
     stop_event.set()
 
     if consumer_thread is not None:
@@ -136,6 +152,7 @@ async def get_weather():
     with weather_lock:
 
         if latest_weather is None:
+
             raise HTTPException(
                 status_code=404,
                 detail="No weather data received from Kafka yet"
@@ -158,6 +175,7 @@ async def weather_websocket(websocket: WebSocket):
     last_weather = None
 
     try:
+
         while True:
 
             with weather_lock:
@@ -206,18 +224,19 @@ def get_historical(
     cursor = None
 
     try:
+
         connection = get_phoenix_connection()
         cursor = connection.cursor()
 
-        cursor.execute(f"""
+        cursor.execute("""
             SELECT
                 ROWKEY,
                 "measurements"."temperature",
                 "measurements"."humidity"
             FROM "weather"
             ORDER BY ROWKEY
-            LIMIT {limit}
-        """)
+            LIMIT ?
+        """, (limit,))
 
         rows = cursor.fetchall()
 
@@ -237,31 +256,43 @@ def get_historical(
         }
 
     except Exception as e:
+
         raise HTTPException(
             status_code=500,
             detail=f"Phoenix query failed: {str(e)}"
         )
 
     finally:
+
         if cursor:
             cursor.close()
 
         if connection:
             connection.close()
 
+
 # --------------------------------
-# Electricity
+# ELECTRICITY PRICES
 # --------------------------------
+
 @app.get("/electricity")
 def get_electricity(
     from_date: datetime = Query(alias="from"),
     to_date: datetime = Query(alias="to"),
     area: str = "DK1"
 ):
+
     connection = None
     cursor = None
 
     try:
+
+        if to_date <= from_date:
+            raise HTTPException(
+                status_code=400,
+                detail="'to' must be later than 'from'"
+            )
+
         connection = get_phoenix_connection()
         cursor = connection.cursor()
 
@@ -284,8 +315,8 @@ def get_electricity(
             {
                 "timestamp": row[0].isoformat() if row[0] else None,
                 "price_area": row[1],
-                "price_eur": row[2],
-                "price_dkk": row[3]
+                "price_eur": float(row[2]) if row[2] is not None else None,
+                "price_dkk": float(row[3]) if row[3] is not None else None
             }
             for row in rows
         ]
@@ -295,12 +326,209 @@ def get_electricity(
             "records": records
         }
 
+    except HTTPException:
+        raise
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
     finally:
+
         if cursor:
             cursor.close()
+
+        if connection:
+            connection.close()
+
+
+# --------------------------------
+# ENERGY PRODUCTION AND CONSUMPTION
+# --------------------------------
+
+@app.get("/production")
+def get_production(
+    from_date: datetime = Query(alias="from"),
+    to_date: datetime = Query(alias="to"),
+    area: str = "DK1"
+):
+
+    connection = None
+    cursor = None
+
+    try:
+
+        if to_date <= from_date:
+            raise HTTPException(
+                status_code=400,
+                detail="'to' must be later than 'from'"
+            )
+
+        connection = get_phoenix_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                HOURUTC,
+                PRICEAREA,
+                CENTRALPOWERMWH,
+                LOCALPOWERMWH,
+                COMMERCIALPOWERMWH,
+                LOCALPOWERSELFCONMWH,
+                OFFSHOREWINDLT100MW_MWH,
+                OFFSHOREWINDGE100MW_MWH,
+                ONSHOREWINDLT50KW_MWH,
+                ONSHOREWINDGE50KW_MWH,
+                HYDROPOWERMWH,
+                SOLARPOWLT10KW_MWH,
+                SOLARPOWGE10LT40KW_MWH,
+                SOLARPOWGE40KW_MWH,
+                SOLARPOWERSELFCONMWH,
+                GROSSCONSUMPTIONMWH,
+                POWERTOHEATMWH
+            FROM ENERGINET_PRODUCTION
+            WHERE HOURUTC >= ?
+              AND HOURUTC < ?
+              AND PRICEAREA = ?
+            ORDER BY HOURUTC
+        """, (from_date, to_date, area))
+
+        rows = cursor.fetchall()
+
+        records = [
+
+            {
+                "timestamp": row[0].isoformat() if row[0] else None,
+                "price_area": row[1],
+                "central_power_mwh": row[2],
+                "local_power_mwh": row[3],
+                "commercial_power_mwh": row[4],
+                "local_power_self_consumption_mwh": row[5],
+                "offshore_wind_lt100mw_mwh": row[6],
+                "offshore_wind_ge100mw_mwh": row[7],
+                "onshore_wind_lt50kw_mwh": row[8],
+                "onshore_wind_ge50kw_mwh": row[9],
+                "hydro_power_mwh": row[10],
+                "solar_power_lt10kw_mwh": row[11],
+                "solar_power_ge10_lt40kw_mwh": row[12],
+                "solar_power_ge40kw_mwh": row[13],
+                "solar_power_self_consumption_mwh": row[14],
+                "gross_consumption_mwh": row[15],
+                "power_to_heat_mwh": row[16]
+            }
+
+            for row in rows
+        ]
+
+        return {
+            "count": len(records),
+            "records": records
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Production query failed: {str(e)}"
+        )
+
+    finally:
+
+        if cursor:
+            cursor.close()
+
+        if connection:
+            connection.close()
+
+
+# --------------------------------
+# COMBINED ENERGY AND WEATHER DATA
+# --------------------------------
+
+@app.get("/energy-weather")
+def get_energy_weather(
+    from_date: datetime = Query(alias="from"),
+    to_date: datetime = Query(alias="to"),
+    area: str = "DK1"
+):
+
+    connection = None
+    cursor = None
+
+    try:
+
+        if to_date <= from_date:
+            raise HTTPException(
+                status_code=400,
+                detail="'to' must be later than 'from'"
+            )
+
+        connection = get_phoenix_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                HOURUTC,
+                PRICEAREA,
+                AVGPRICEDKK,
+                AVGPRICEEUR,
+                GROSSCONSUMPTIONMWH,
+                WINDPRODUCTIONMWH,
+                SOLARPRODUCTIONMWH,
+                TEMPERATUREC,
+                WINDSPEEDMS
+            FROM ENERGY_WEATHER
+            WHERE HOURUTC >= ?
+              AND HOURUTC < ?
+              AND PRICEAREA = ?
+            ORDER BY HOURUTC
+        """, (from_date, to_date, area))
+
+        rows = cursor.fetchall()
+
+        records = []
+
+        for row in rows:
+
+            records.append({
+
+                "timestamp": row[0].isoformat() if row[0] else None,
+                "price_area": row[1],
+
+                "price_dkk": float(row[2]) if row[2] is not None else None,
+                "price_eur": float(row[3]) if row[3] is not None else None,
+
+                "gross_consumption_mwh": float(row[4]) if row[4] is not None else None,
+                "wind_production_mwh": float(row[5]) if row[5] is not None else None,
+                "solar_production_mwh": float(row[6]) if row[6] is not None else None,
+
+                "temperature_c": float(row[7]) if row[7] is not None else None,
+                "wind_speed_ms": float(row[8]) if row[8] is not None else None
+
+            })
+
+        return {
+            "count": len(records),
+            "records": records
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Energy-weather query failed: {str(e)}"
+        )
+
+    finally:
+
+        if cursor:
+            cursor.close()
+
         if connection:
             connection.close()
 
@@ -342,7 +570,9 @@ async def consume_predictions():
 # --------------------------------
 
 @app.get("/consume_historical")
-async def consume_historical(limit: int = Query(default=1000, ge=1, le=10000)):
+async def consume_historical(
+    limit: int = Query(default=1000, ge=1, le=10000)
+):
 
     return get_historical(limit)
 
