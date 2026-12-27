@@ -9,5 +9,16 @@ image:
   repository: bitnamilegacy/spark
   tag: 3.5.6-debian-12-r0
 
+master:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+      ephemeral-storage: 50Mi
+    limits:
+      cpu: 750m
+      memory: 2Gi
+      ephemeral-storage: 2Gi
+
 worker:
   replicaCount: 2
