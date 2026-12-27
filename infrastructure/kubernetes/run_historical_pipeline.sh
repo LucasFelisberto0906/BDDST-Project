@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-NAMESPACE="${1:-nuram26-personal}"
+NAMESPACE="${1:-bd-gr-08}"
 
 # Navigate to the project root
 cd "$(dirname "$0")/../.."
@@ -15,7 +15,7 @@ echo "=========================================="
 echo ""
 echo "[1/4] Ingesting historical API data..."
 
-uv run --locked python src/batch_layer/historical_ingestion.py
+uv run --locked python -m src.batch_layer.historical_ingestion
 
 echo ""
 echo "[2/4] Uploading raw data to HDFS..."

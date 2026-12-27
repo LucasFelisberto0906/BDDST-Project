@@ -1,5 +1,10 @@
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import explode
+from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    StructType, StructField, StringType, 
+    DoubleType, ArrayType
+)
 
 spark = (
     SparkSession.builder
@@ -15,29 +20,130 @@ RAW_PATH = (
     "/data/danish-electricity-intelligence/raw/historical"
 )
 
+# Explicit input schemas -- NEW --
+price_record_schema = StructType([
+    StructField("TimeUTC", StringType(), True),
+    StructField("PriceArea", StringType(), True),
+    StructField("DayAheadPriceDKK", DoubleType(), True),
+    StructField("DayAheadPriceEUR", DoubleType(), True),
+])
+
+prices_schema = StructType([
+    StructField(
+        "records",
+        ArrayType(price_record_schema),
+        True
+    )
+])
+
+production_record_schema = StructType([
+    StructField("HourUTC", StringType(), True),
+    StructField("PriceArea", StringType(), True),
+    StructField("GrossConsumptionMWh", DoubleType(), True),
+
+    StructField("OffshoreWindLt100MW_MWh", DoubleType(), True),
+    StructField("OffshoreWindGe100MW_MWh", DoubleType(), True),
+    StructField("OnshoreWindLt50kW_MWh", DoubleType(), True),
+    StructField("OnshoreWindGe50kW_MWh", DoubleType(), True),
+
+    StructField("SolarPowerLt10kW_MWh", DoubleType(), True),
+    StructField("SolarPowerGe10Lt40kW_MWh", DoubleType(), True),
+    StructField("SolarPowerGe40kW_MWh", DoubleType(), True),
+    StructField("SolarPowerSelfConMWh", DoubleType(), True),
+])
+
+production_schema = StructType([
+    StructField(
+        "records",
+        ArrayType(production_record_schema),
+        True
+    )
+])
+
+# DMI meteorological observations
+
+weather_properties_schema = StructType([
+    StructField("stationId", StringType(), True),
+    StructField("parameterId", StringType(), True),
+    StructField("observed", StringType(), True),
+    StructField("created", StringType(), True),
+    StructField("value", DoubleType(), True),
+])
+
+weather_feature_schema = StructType([
+    StructField(
+        "properties",
+        weather_properties_schema,
+        True
+    )
+])
+
+weather_schema = StructType([
+    StructField(
+        "features",
+        ArrayType(weather_feature_schema),
+        True
+    )
+])
+
+
+# -- MODIFIED --
 # Read historical electricity prices
+# prices = (
+#     spark.read.option("multiLine", "true")
+#     .json(f"{RAW_PATH}/DayAheadPrices_*.json")
+#     .select(explode("records").alias("record"))
+#     .select("record.*")
+# )
+
 prices = (
-    spark.read.option("multiLine", "true")
+    spark.read
+    .schema(prices_schema)
+    .option("multiLine", "true")
+    .option("mode", "FAILFAST")
     .json(f"{RAW_PATH}/DayAheadPrices_*.json")
     .select(explode("records").alias("record"))
     .select("record.*")
 )
 
 # Read electricity production and consumption
+# production = (
+#     spark.read.option("multiLine", "true")
+#     .json(f"{RAW_PATH}/ProductionConsumptionSettlement_*.json")
+#     .select(explode("records").alias("record"))
+#     .select("record.*")
+# )
+
 production = (
-    spark.read.option("multiLine", "true")
-    .json(f"{RAW_PATH}/ProductionConsumptionSettlement_*.json")
+    spark.read
+    .schema(production_schema)
+    .option("multiLine", "true")
+    .option("mode", "FAILFAST")
+    .json(
+        f"{RAW_PATH}/ProductionConsumptionSettlement_*.json"
+    )
     .select(explode("records").alias("record"))
     .select("record.*")
 )
 
-# Read historical weather observations
+# # Read historical weather observations
+# weather = (
+#     spark.read.option("multiLine", "true")
+#     .json(f"{RAW_PATH}/dmi_*.json")
+#     .select(explode("features").alias("feature"))
+#     .select("feature.properties.*")
+# )
+
 weather = (
-    spark.read.option("multiLine", "true")
+    spark.read
+    .schema(weather_schema)
+    .option("multiLine", "true")
+    .option("mode", "FAILFAST")
     .json(f"{RAW_PATH}/dmi_*.json")
     .select(explode("features").alias("feature"))
     .select("feature.properties.*")
 )
+
 
 # Inspect datasets
 for name, df in [
@@ -50,7 +156,6 @@ for name, df in [
     print(f"Record count: {df.count()}")
     df.show(5, truncate=False)
 
-    from pyspark.sql import functions as F
 
 print("\n--- Electricity Price Coverage ---")
 

@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-NAMESPACE="${1:-nuram26-personal}"
+NAMESPACE="${1:-bd-gr-08}"
 
 export MSYS_NO_PATHCONV=1
 

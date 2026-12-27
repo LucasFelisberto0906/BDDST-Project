@@ -3,11 +3,46 @@ The main purpose of this file is to fetch data from Energinet Data Base, only th
 """
 
 
-import requests
+from src.common.http_client import SETTINGS, get_json
 import pandas as pd
 import json
 
-BASE_URL = "https://api.energidataservice.dk/dataset"
+CONFIG = SETTINGS["energinet"]
+BASE_URL = CONFIG["url"]
+TIME_FIELDS = {
+    CONFIG["prices"]: "TimeUTC",
+    CONFIG["settlement"]: "HourUTC",
+    CONFIG["realtime"]: "Minutes5UTC",
+}
+
+def iter_records(dataset, start, end, price_area, *, page_size=1000, limit=None):
+    """Page through one time range. limit caps the total number of rows."""
+    areas = [price_area] if isinstance(price_area, str) else list(price_area)
+    if not areas or page_size <= 0 or (limit is not None and limit < 0):
+        raise ValueError("Check price areas, page size and limit")
+    offset = 0
+    previous = None
+    while limit is None or offset < limit:
+        size = page_size if limit is None else min(page_size, limit - offset)
+        params = {
+            "start": start,
+            "end": end,
+            "filter": json.dumps({"PriceArea": areas}),
+            "sort": f"{TIME_FIELDS[dataset]} ASC,PriceArea ASC",
+            "limit": size,
+            "offset": offset,
+        }
+        page = get_json(f"{BASE_URL}/{dataset}", params)["records"]
+        if not page:
+            break
+        if page == previous:
+            raise ValueError("Energinet returned the same page twice")
+        yield from page[:size]
+        offset += min(size, len(page))
+        if len(page) < size:
+            break
+        previous = page
+
 
 
 def fetch_production_consumption(
@@ -15,29 +50,10 @@ def fetch_production_consumption(
         end: str,
         price_area: str,
         limit: int = 100
-) -> pd.DataFrame: \
-
-    url = f"{BASE_URL}/ProductionConsumptionSettlement"
-
-    if isinstance(price_area, str):
-        price_area = [price_area]
-    
-    params = {
-        "start": start,
-        "end": end,
-        "filter": json.dumps({"PriceArea": price_area}),
-        "limit": limit
-    }
-
-    response = requests.get(url=url, params=params)
-
-    # Raise an error if the API request failed
-    response.raise_for_status()
-
-    data = response.json()
-
-
-    return pd.DataFrame(data["records"])
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        iter_records(CONFIG["settlement"], start, end, price_area, limit=limit)
+    )
 
 
 def fetch_day_ahead_prices(
@@ -46,23 +62,18 @@ def fetch_day_ahead_prices(
         price_area: str,
         limit: int = 100
 ) -> pd.DataFrame:
-    
-    url = f"{BASE_URL}/DayAheadPrices"
-    
-    params = {
-        "start": start,
-        "end": end,
-        "filter": json.dumps({"PriceArea": price_area}),
-        "limit": limit,
-    }
+    return pd.DataFrame(
+        iter_records(CONFIG["prices"], start, end, price_area, limit=limit)
+    )
 
-    response = requests.get(url=url, params=params)
-
-    # Raise an error if the API request failed
-    response.raise_for_status()
-
-    data = response.json()
-
-
-    return pd.DataFrame(data["records"])
+def fetch_realtime_production(
+        start: str,
+        end: str,
+        price_area: str,
+        limit: int = 100
+) -> pd.DataFrame:
+    """Power readings in MW, distinct from settlement energy in MWh."""
+    return pd.DataFrame(
+        iter_records(CONFIG["realtime"], start, end, price_area, limit=limit)
+    )
     

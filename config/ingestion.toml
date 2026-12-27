@@ -1,0 +1,19 @@
+[http]
+timeout_seconds = 60
+retries = 5
+backoff_factor = 5
+
+[energinet]
+url = "https://api.energidataservice.dk/dataset"
+areas = ["DK1", "DK2"]
+prices = "DayAheadPrices"
+settlement = "ProductionConsumptionSettlement"
+realtime = "ElectricityProdex5MinRealtime"
+
+[dmi]
+url = "https://opendataapi.dmi.dk/v2/metObs"
+parameters = ["wind_speed_past1h", "temp_mean_past1h"]
+
+[dmi.stations]
+DK1 = "06120"
+DK2 = "06188"

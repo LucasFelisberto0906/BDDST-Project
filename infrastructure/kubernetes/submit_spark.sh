@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT="${1:?Usage: submit_spark.sh <python-script> [namespace]}"
-NAMESPACE="${2:-nuram26-personal}"
+NAMESPACE="${2:-bd-gr-08}"
 
 export MSYS_NO_PATHCONV=1
 
