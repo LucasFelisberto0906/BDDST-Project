@@ -15,15 +15,31 @@ class WeatherDashboard:
     def __init__(self):
 
         self.api_url = "http://127.0.0.1:8000"
-        self.websocket_url = "ws://127.0.0.1:8000/ws/weather"
+
+        self.weather_websocket_url = "ws://127.0.0.1:8000/ws/weather"
+        self.prediction_websocket_url = "ws://127.0.0.1:8000/ws/predictions"
 
         self.app = Dash(__name__)
 
-        self.latest_weather = None
+        # Latest weather reading for each area
+        self.latest_weather = {
+            "DK1": None,
+            "DK2": None
+        }
+
+        # Latest prediction for each area
+        self.latest_predictions = {
+            "DK1": None,
+            "DK2": None
+        }
+
         self.weather_lock = threading.Lock()
+        self.prediction_lock = threading.Lock()
 
         self.stop_event = threading.Event()
-        self.websocket_thread = None
+
+        self.weather_thread = None
+        self.prediction_thread = None
 
         self.setup_layout()
         self.setup_callbacks()
@@ -117,7 +133,10 @@ class WeatherDashboard:
 
             html.H2("AI Predictions"),
 
-            html.Div(id="prediction-data"),
+            html.Div(
+                id="prediction-data",
+                children="Waiting for prediction data..."
+            ),
 
             html.H2("Electricity Prices"),
 
@@ -154,7 +173,7 @@ class WeatherDashboard:
             dcc.Graph(id="historical-graph"),
 
             dcc.Interval(
-                id="weather-refresh",
+                id="live-refresh",
                 interval=1000,
                 n_intervals=0
             ),
@@ -168,48 +187,50 @@ class WeatherDashboard:
         ])
 
     # --------------------------------------------------
-    # WEBSOCKET CLIENT
+    # WEATHER WEBSOCKET
     # --------------------------------------------------
 
-    def on_message(self, ws, message):
+    def on_weather_message(self, ws, message):
 
         try:
+
             weather = json.loads(message)
 
             if isinstance(weather, dict):
 
-                with self.weather_lock:
-                    self.latest_weather = weather
+                area = weather.get("price_area")
 
-                print("Received weather:", weather)
+                if area in self.latest_weather:
 
-            else:
-                print("Unexpected weather format:", weather)
+                    with self.weather_lock:
+                        self.latest_weather[area] = weather
+
+                    print(f"Received weather for {area}: {weather}")
+
+                else:
+                    print("Weather message has unknown area:", weather)
 
         except json.JSONDecodeError:
-            print("Invalid JSON received:", message)
+            print("Invalid weather JSON:", message)
 
-    def on_error(self, ws, error):
-        print("WebSocket error:", error)
-
-    def on_close(self, ws, close_status_code, close_msg):
-        print("WebSocket connection closed")
-
-    def on_open(self, ws):
-        print("Connected to weather WebSocket")
-
-    def websocket_worker(self):
+    def weather_websocket_worker(self):
 
         while not self.stop_event.is_set():
 
             try:
 
                 ws = websocket.WebSocketApp(
-                    self.websocket_url,
-                    on_open=self.on_open,
-                    on_message=self.on_message,
-                    on_error=self.on_error,
-                    on_close=self.on_close
+                    self.weather_websocket_url,
+                    on_message=self.on_weather_message,
+                    on_error=lambda ws, error: print(
+                        "Weather WebSocket error:", error
+                    ),
+                    on_open=lambda ws: print(
+                        "Connected to weather WebSocket"
+                    ),
+                    on_close=lambda ws, code, msg: print(
+                        "Weather WebSocket closed"
+                    )
                 )
 
                 ws.run_forever(
@@ -218,42 +239,93 @@ class WeatherDashboard:
                 )
 
             except Exception as error:
-                print("WebSocket connection failed:", error)
+                print("Weather WebSocket connection failed:", error)
 
             if not self.stop_event.is_set():
-
-                print("Reconnecting to WebSocket in 5 seconds...")
+                print("Reconnecting to weather WebSocket in 5 seconds...")
                 self.stop_event.wait(5)
 
-    def start_websocket(self):
+    # --------------------------------------------------
+    # PREDICTION WEBSOCKET
+    # --------------------------------------------------
 
-        self.websocket_thread = threading.Thread(
-            target=self.websocket_worker,
+    def on_prediction_message(self, ws, message):
+
+        try:
+
+            predictions = json.loads(message)
+
+            if isinstance(predictions, dict):
+
+                with self.prediction_lock:
+
+                    for area in ["DK1", "DK2"]:
+
+                        if area in predictions:
+                            self.latest_predictions[area] = predictions[area]
+
+                print("Received prediction update:", predictions)
+
+            else:
+                print("Unexpected prediction format:", predictions)
+
+        except json.JSONDecodeError:
+            print("Invalid prediction JSON:", message)
+
+    def prediction_websocket_worker(self):
+
+        while not self.stop_event.is_set():
+
+            try:
+
+                ws = websocket.WebSocketApp(
+                    self.prediction_websocket_url,
+                    on_message=self.on_prediction_message,
+                    on_error=lambda ws, error: print(
+                        "Prediction WebSocket error:", error
+                    ),
+                    on_open=lambda ws: print(
+                        "Connected to prediction WebSocket"
+                    ),
+                    on_close=lambda ws, code, msg: print(
+                        "Prediction WebSocket closed"
+                    )
+                )
+
+                ws.run_forever(
+                    ping_interval=20,
+                    ping_timeout=10
+                )
+
+            except Exception as error:
+                print("Prediction WebSocket connection failed:", error)
+
+            if not self.stop_event.is_set():
+                print("Reconnecting to prediction WebSocket in 5 seconds...")
+                self.stop_event.wait(5)
+
+    # --------------------------------------------------
+    # START WEBSOCKETS
+    # --------------------------------------------------
+
+    def start_websockets(self):
+
+        self.weather_thread = threading.Thread(
+            target=self.weather_websocket_worker,
             daemon=True
         )
 
-        self.websocket_thread.start()
+        self.prediction_thread = threading.Thread(
+            target=self.prediction_websocket_worker,
+            daemon=True
+        )
+
+        self.weather_thread.start()
+        self.prediction_thread.start()
 
     # --------------------------------------------------
     # REST API
     # --------------------------------------------------
-
-    def get_predictions(self):
-
-        try:
-
-            response = requests.get(
-                f"{self.api_url}/predictions",
-                timeout=5
-            )
-
-            response.raise_for_status()
-            return response.json()
-
-        except requests.RequestException as error:
-
-            print("Prediction API error:", error)
-            return None
 
     def get_energy_weather(self, days=7, area="DK1"):
 
@@ -339,36 +411,103 @@ class WeatherDashboard:
     def setup_callbacks(self):
 
         # ----------------------------------------------
-        # LIVE WEATHER
+        # LIVE WEATHER AND PREDICTIONS
         # ----------------------------------------------
 
         @self.app.callback(
             Output("weather-data", "children"),
-            Input("weather-refresh", "n_intervals")
+            Output("prediction-data", "children"),
+            Input("live-refresh", "n_intervals"),
+            Input("selected-area", "data")
         )
-        def update_weather(n):
+        def update_live_data(n, area):
+
+            area = area or "DK1"
+
+            # Get latest weather for selected area
 
             with self.weather_lock:
-                weather = self.latest_weather
+                weather = self.latest_weather.get(area)
+
+            # Get latest prediction for selected area
+
+            with self.prediction_lock:
+                prediction = self.latest_predictions.get(area)
+
+            # ------------------------------------------
+            # WEATHER DISPLAY
+            # ------------------------------------------
 
             if weather is None:
-                return "Waiting for weather data..."
 
-            return html.Div([
+                weather_display = "Waiting for weather data..."
 
-                html.P(
-                    f"Temperature: {weather.get('temperature', 'N/A')} °C"
-                ),
+            else:
 
-                html.P(
-                    f"Humidity: {weather.get('humidity', 'N/A')} %"
-                ),
+                weather_display = html.Div([
 
-                html.P(
-                    f"Wind speed: {weather.get('wind_speed', 'N/A')} m/s"
-                )
+                    html.P(
+                        f"Area: {area}"
+                    ),
 
-            ])
+                    html.P(
+                        f"Temperature: {weather.get('temperature', 'N/A')} °C"
+                    ),
+
+                    #html.P(
+                    #    f"Humidity: {weather.get('humidity', 'N/A')} %"
+                    #),
+
+                    html.P(
+                        f"Wind speed: {weather.get('wind_speed', 'N/A')} m/s"
+                    ),
+
+                    html.P(
+                        f"Last updated: {weather.get('timestamp', 'N/A')}"
+                    )
+
+                ])
+
+            # ------------------------------------------
+            # PREDICTION DISPLAY
+            # ------------------------------------------
+
+            if prediction is None:
+
+                prediction_display = "Waiting for prediction data..."
+
+            else:
+
+                prediction_display = html.Div([
+
+                    html.P(
+                        f"Area: {area}"
+                    ),
+
+                    html.P(
+                        f"Predicted electricity price: "
+                        f"{prediction.get('prediction', 'N/A')} "
+                        f"{prediction.get('unit', '')}"
+                    ),
+
+                    html.P(
+                        f"Target hour: "
+                        f"{prediction.get('target_hour', 'N/A')}"
+                    ),
+
+                    html.P(
+                        f"Model version: "
+                        f"{prediction.get('model_version', 'N/A')}"
+                    ),
+
+                    html.P(
+                        f"Issued at: "
+                        f"{prediction.get('issued_at', 'N/A')}"
+                    )
+
+                ])
+
+            return weather_display, prediction_display
 
         # ----------------------------------------------
         # SELECT ELECTRICITY AREA
@@ -413,65 +552,26 @@ class WeatherDashboard:
             if button:
 
                 days = int(button.split("-")[1])
-
                 return days
 
             return 7
 
         # ----------------------------------------------
-        # AI PREDICTIONS AND ENERGY/WEATHER
+        # ENERGY AND WEATHER GRAPH
         # ----------------------------------------------
 
         @self.app.callback(
-            Output("prediction-data", "children"),
             Output("historical-graph", "figure"),
             Input("data-refresh", "n_intervals"),
             Input("electricity-range", "data"),
             Input("selected-area", "data")
         )
-        def update_dashboard(n, days, area):
+        def update_energy_weather_graph(n, days, area):
 
             days = days or 7
             area = area or "DK1"
 
-            # ------------------------------------------
-            # AI PREDICTIONS
-            # ------------------------------------------
-
-            prediction = self.get_predictions()
-
-            if isinstance(prediction, dict):
-
-                confidence = prediction.get("confidence", 0)
-
-                try:
-                    confidence = float(confidence) * 100
-                except (ValueError, TypeError):
-                    confidence = 0
-
-                prediction_display = html.Div([
-
-                    html.P(
-                        "Predicted temperature: "
-                        f"{prediction.get('predicted_temperature', 'N/A')} °C"
-                    ),
-
-                    html.P(
-                        f"Confidence: {confidence:.1f}%"
-                    )
-
-                ])
-
-            else:
-
-                prediction_display = "Prediction data unavailable"
-
-            # ------------------------------------------
-            # ENERGY AND WEATHER DATA
-            # ------------------------------------------
-
             data = self.get_energy_weather(days, area)
-
             records = self.get_records(data)
 
             figure = make_subplots(
@@ -505,15 +605,12 @@ class WeatherDashboard:
                     for record in records
                 ]
 
-                # Weather - primary Y axis
-
                 figure.add_trace(
                     go.Scatter(
                         x=timestamps,
                         y=temperature,
                         name="Temperature",
-                        mode="lines",
-                        connectgaps=False
+                        mode="lines"
                     ),
                     secondary_y=False
                 )
@@ -523,21 +620,17 @@ class WeatherDashboard:
                         x=timestamps,
                         y=wind_speed,
                         name="Wind Speed",
-                        mode="lines",
-                        connectgaps=False
+                        mode="lines"
                     ),
                     secondary_y=False
                 )
-
-                # Energy production - secondary Y axis
 
                 figure.add_trace(
                     go.Scatter(
                         x=timestamps,
                         y=wind_production,
                         name="Wind Production",
-                        mode="lines",
-                        connectgaps=False
+                        mode="lines"
                     ),
                     secondary_y=True
                 )
@@ -547,8 +640,7 @@ class WeatherDashboard:
                         x=timestamps,
                         y=solar_production,
                         name="Solar Production",
-                        mode="lines",
-                        connectgaps=False
+                        mode="lines"
                     ),
                     secondary_y=True
                 )
@@ -584,7 +676,7 @@ class WeatherDashboard:
                 secondary_y=True
             )
 
-            return prediction_display, figure
+            return figure
 
         # ----------------------------------------------
         # ELECTRICITY GRAPH
@@ -602,7 +694,6 @@ class WeatherDashboard:
             area = area or "DK1"
 
             electricity = self.get_electricity(days, area)
-
             records = self.get_records(electricity)
 
             figure = go.Figure()
@@ -658,7 +749,6 @@ class WeatherDashboard:
             area = area or "DK1"
 
             production = self.get_production(days, area)
-
             records = self.get_records(production)
 
             figure = go.Figure()
@@ -669,8 +759,6 @@ class WeatherDashboard:
                     record["timestamp"]
                     for record in records
                 ]
-
-                # Wind production: offshore + onshore
 
                 wind = [
 
@@ -687,8 +775,6 @@ class WeatherDashboard:
                     for record in records
                 ]
 
-                # Solar production
-
                 solar = [
 
                     sum(
@@ -703,8 +789,6 @@ class WeatherDashboard:
 
                     for record in records
                 ]
-
-                # Central power production
 
                 central = [
                     self.get_number(record, "central_power_mwh")
@@ -754,7 +838,7 @@ class WeatherDashboard:
 
     def run(self):
 
-        self.start_websocket()
+        self.start_websockets()
 
         try:
 
@@ -769,8 +853,11 @@ class WeatherDashboard:
 
             self.stop_event.set()
 
-            if self.websocket_thread:
-                self.websocket_thread.join(timeout=3)
+            if self.weather_thread:
+                self.weather_thread.join(timeout=3)
+
+            if self.prediction_thread:
+                self.prediction_thread.join(timeout=3)
 
 
 # ------------------------------------------------------

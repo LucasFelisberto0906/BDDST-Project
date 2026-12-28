@@ -29,6 +29,47 @@ class WeatherDashboard:
         self.setup_callbacks()
 
     # --------------------------------------------------
+    # DATA HELPERS
+    # --------------------------------------------------
+
+    def get_records(self, data):
+
+        if isinstance(data, list):
+            records = data
+
+        elif isinstance(data, dict):
+            records = data.get("records", [])
+
+        else:
+            return []
+
+        if not isinstance(records, list):
+            return []
+
+        records = [
+            record for record in records
+            if isinstance(record, dict)
+            and record.get("timestamp") is not None
+        ]
+
+        return sorted(
+            records,
+            key=lambda record: record["timestamp"]
+        )
+
+    def get_number(self, record, field):
+
+        value = record.get(field)
+
+        if value is None:
+            return None
+
+        try:
+            return float(value)
+        except (ValueError, TypeError):
+            return None
+
+    # --------------------------------------------------
     # DASH LAYOUT
     # --------------------------------------------------
 
@@ -38,13 +79,44 @@ class WeatherDashboard:
 
             html.H1("Big Data Weather Dashboard"),
 
+            html.H2("Electricity Area"),
+
+            dcc.Store(
+                id="selected-area",
+                data="DK1"
+            ),
+
+            html.Button(
+                "DK1",
+                id="area-dk1",
+                n_clicks=0,
+                style={
+                    "margin": "5px",
+                    "padding": "10px 20px",
+                    "cursor": "pointer"
+                }
+            ),
+
+            html.Button(
+                "DK2",
+                id="area-dk2",
+                n_clicks=0,
+                style={
+                    "margin": "5px",
+                    "padding": "10px 20px",
+                    "cursor": "pointer"
+                }
+            ),
+
             html.H2("Live Weather"),
+
             html.Div(
                 id="weather-data",
                 children="Waiting for weather data..."
             ),
 
             html.H2("AI Predictions"),
+
             html.Div(id="prediction-data"),
 
             html.H2("Electricity Prices"),
@@ -74,9 +146,11 @@ class WeatherDashboard:
             dcc.Graph(id="electricity-graph"),
 
             html.H2("Energy Production"),
+
             dcc.Graph(id="production-graph"),
 
             html.H2("Energy and Weather"),
+
             dcc.Graph(id="historical-graph"),
 
             dcc.Interval(
@@ -90,8 +164,6 @@ class WeatherDashboard:
                 interval=5000,
                 n_intervals=0
             )
-
-
 
         ])
 
@@ -131,6 +203,7 @@ class WeatherDashboard:
         while not self.stop_event.is_set():
 
             try:
+
                 ws = websocket.WebSocketApp(
                     self.websocket_url,
                     on_open=self.on_open,
@@ -168,6 +241,7 @@ class WeatherDashboard:
     def get_predictions(self):
 
         try:
+
             response = requests.get(
                 f"{self.api_url}/predictions",
                 timeout=5
@@ -177,21 +251,25 @@ class WeatherDashboard:
             return response.json()
 
         except requests.RequestException as error:
+
             print("Prediction API error:", error)
             return None
 
-    def get_energy_weather(self, days=7):
+    def get_energy_weather(self, days=7, area="DK1"):
 
         try:
-            end_date = datetime(2026, 8, 2, 0, 0)
+
+            end_date = datetime(2026, 8, 8, 0, 0)
             start_date = end_date - timedelta(days=days)
+
+            print("Requesting:", start_date, "to", end_date)
 
             response = requests.get(
                 f"{self.api_url}/energy-weather",
                 params={
                     "from": start_date.isoformat(),
                     "to": end_date.isoformat(),
-                    "area": "DK1"
+                    "area": area
                 },
                 timeout=10
             )
@@ -200,12 +278,14 @@ class WeatherDashboard:
             return response.json()
 
         except requests.RequestException as error:
+
             print("Energy/weather API error:", error)
             return None
 
-    def get_electricity(self, days=7):
+    def get_electricity(self, days=7, area="DK1"):
 
         try:
+
             end_date = datetime(2026, 8, 8, 0, 0)
             start_date = end_date - timedelta(days=days)
 
@@ -214,7 +294,7 @@ class WeatherDashboard:
                 params={
                     "from": start_date.isoformat(),
                     "to": end_date.isoformat(),
-                    "area": "DK1"
+                    "area": area
                 },
                 timeout=10
             )
@@ -223,12 +303,14 @@ class WeatherDashboard:
             return response.json()
 
         except requests.RequestException as error:
+
             print("Electricity API error:", error)
             return None
 
-    def get_production(self, days=7):
+    def get_production(self, days=7, area="DK1"):
 
         try:
+
             end_date = datetime(2026, 8, 8, 0, 0)
             start_date = end_date - timedelta(days=days)
 
@@ -237,7 +319,7 @@ class WeatherDashboard:
                 params={
                     "from": start_date.isoformat(),
                     "to": end_date.isoformat(),
-                    "area": "DK1"
+                    "area": area
                 },
                 timeout=10
             )
@@ -246,6 +328,7 @@ class WeatherDashboard:
             return response.json()
 
         except requests.RequestException as error:
+
             print("Production API error:", error)
             return None
 
@@ -256,7 +339,7 @@ class WeatherDashboard:
     def setup_callbacks(self):
 
         # ----------------------------------------------
-        # UPDATE LIVE WEATHER
+        # LIVE WEATHER
         # ----------------------------------------------
 
         @self.app.callback(
@@ -288,7 +371,29 @@ class WeatherDashboard:
             ])
 
         # ----------------------------------------------
-        # UPDATE ELECTRICITY DATE RANGE
+        # SELECT ELECTRICITY AREA
+        # ----------------------------------------------
+
+        @self.app.callback(
+            Output("selected-area", "data"),
+            Input("area-dk1", "n_clicks"),
+            Input("area-dk2", "n_clicks"),
+            prevent_initial_call=True
+        )
+        def select_area(dk1_clicks, dk2_clicks):
+
+            if ctx.triggered_id == "area-dk1":
+                print("Selected electricity area: DK1")
+                return "DK1"
+
+            if ctx.triggered_id == "area-dk2":
+                print("Selected electricity area: DK2")
+                return "DK2"
+
+            return "DK1"
+
+        # ----------------------------------------------
+        # SELECT DATE RANGE
         # ----------------------------------------------
 
         @self.app.callback(
@@ -306,26 +411,28 @@ class WeatherDashboard:
             button = ctx.triggered_id
 
             if button:
+
                 days = int(button.split("-")[1])
-                print(f"Date range selected: {days} days")
+
                 return days
 
             return 7
 
         # ----------------------------------------------
-        # UPDATE PREDICTIONS AND ENERGY/WEATHER GRAPH
+        # AI PREDICTIONS AND ENERGY/WEATHER
         # ----------------------------------------------
 
         @self.app.callback(
             Output("prediction-data", "children"),
             Output("historical-graph", "figure"),
             Input("data-refresh", "n_intervals"),
-            Input("electricity-range", "data")
+            Input("electricity-range", "data"),
+            Input("selected-area", "data")
         )
-        def update_dashboard(n, days):
+        def update_dashboard(n, days, area):
 
-            if days is None:
-                days = 7
+            days = days or 7
+            area = area or "DK1"
 
             # ------------------------------------------
             # AI PREDICTIONS
@@ -333,7 +440,14 @@ class WeatherDashboard:
 
             prediction = self.get_predictions()
 
-            if prediction:
+            if isinstance(prediction, dict):
+
+                confidence = prediction.get("confidence", 0)
+
+                try:
+                    confidence = float(confidence) * 100
+                except (ValueError, TypeError):
+                    confidence = 0
 
                 prediction_display = html.Div([
 
@@ -343,69 +457,55 @@ class WeatherDashboard:
                     ),
 
                     html.P(
-                        "Confidence: "
-                        f"{prediction.get('confidence', 0) * 100:.1f}%"
+                        f"Confidence: {confidence:.1f}%"
                     )
 
                 ])
 
             else:
+
                 prediction_display = "Prediction data unavailable"
 
             # ------------------------------------------
             # ENERGY AND WEATHER DATA
             # ------------------------------------------
 
-            data = self.get_energy_weather(days)
+            data = self.get_energy_weather(days, area)
 
-            figure = make_subplots(specs=[[{"secondary_y": True}]])
+            records = self.get_records(data)
 
-            if data:
+            figure = make_subplots(
+                specs=[[{"secondary_y": True}]]
+            )
 
-                records = data.get("records", [])
-
-                records = [
-                    record for record in records
-                    if record.get("timestamp") is not None
-                ]
+            if records:
 
                 timestamps = [
                     record["timestamp"]
                     for record in records
                 ]
 
-                # Weather measurements
-
                 temperature = [
-                    record.get("temperature_c")
+                    self.get_number(record, "temperature_c")
                     for record in records
                 ]
 
                 wind_speed = [
-                    record.get("wind_speed_ms")
+                    self.get_number(record, "wind_speed_ms")
                     for record in records
                 ]
 
-                # Energy measurements
-
                 wind_production = [
-                    record.get("wind_production_mwh")
+                    self.get_number(record, "wind_production_mwh")
                     for record in records
                 ]
 
                 solar_production = [
-                    record.get("solar_production_mwh")
+                    self.get_number(record, "solar_production_mwh")
                     for record in records
                 ]
 
-                gross_consumption = [
-                    record.get("gross_consumption_mwh")
-                    for record in records
-                ]
-
-                # --------------------------------------
-                # WEATHER TRACES - PRIMARY Y AXIS
-                # --------------------------------------
+                # Weather - primary Y axis
 
                 figure.add_trace(
                     go.Scatter(
@@ -429,9 +529,7 @@ class WeatherDashboard:
                     secondary_y=False
                 )
 
-                # --------------------------------------
-                # ENERGY TRACES - SECONDARY Y AXIS
-                # --------------------------------------
+                # Energy production - secondary Y axis
 
                 figure.add_trace(
                     go.Scatter(
@@ -455,23 +553,15 @@ class WeatherDashboard:
                     secondary_y=True
                 )
 
-                figure.add_trace(
-                    go.Scatter(
-                        x=timestamps,
-                        y=gross_consumption,
-                        name="Gross Consumption",
-                        mode="lines",
-                        connectgaps=False
-                    ),
-                    secondary_y=True
+            else:
+
+                print(
+                    f"No energy/weather records received for {area}, "
+                    f"date range: {days} days"
                 )
 
-            # ------------------------------------------
-            # GRAPH LAYOUT
-            # ------------------------------------------
-
             figure.update_layout(
-                title=f"Energy and Weather Correlation (DK1) - {days} Days",
+                title=f"Energy and Weather ({area}) - {days} Days",
                 xaxis_title="Timestamp",
                 hovermode="x unified",
                 legend=dict(
@@ -490,60 +580,61 @@ class WeatherDashboard:
             )
 
             figure.update_yaxes(
-                title_text="Energy (MWh)",
+                title_text="Energy Production (MWh)",
                 secondary_y=True
             )
 
             return prediction_display, figure
 
         # ----------------------------------------------
-        # UPDATE ELECTRICITY GRAPH
+        # ELECTRICITY GRAPH
         # ----------------------------------------------
 
         @self.app.callback(
             Output("electricity-graph", "figure"),
             Input("electricity-range", "data"),
-            Input("data-refresh", "n_intervals")
+            Input("data-refresh", "n_intervals"),
+            Input("selected-area", "data")
         )
-        def update_electricity_graph(days, n):
+        def update_electricity_graph(days, n, area):
 
-            if days is None:
-                days = 7
+            days = days or 7
+            area = area or "DK1"
 
-            electricity = self.get_electricity(days)
+            electricity = self.get_electricity(days, area)
+
+            records = self.get_records(electricity)
 
             figure = go.Figure()
 
-            if electricity:
-
-                records = electricity.get("records", [])
+            if records:
 
                 timestamps = [
                     record["timestamp"]
                     for record in records
-                    if record.get("timestamp") is not None
                 ]
 
                 prices = [
-                    record["price_dkk"]
+                    self.get_number(record, "price_dkk")
                     for record in records
-                    if record.get("timestamp") is not None
                 ]
 
-                figure.add_trace(go.Scatter(
-                    x=timestamps,
-                    y=prices,
-                    name="Day-Ahead Price",
-                    mode="lines",
-                    hovertemplate=(
-                        "Time: %{x}<br>"
-                        "Price: %{y:.2f} DKK/MWh"
-                        "<extra></extra>"
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=prices,
+                        name="Day-Ahead Price",
+                        mode="lines",
+                        hovertemplate=(
+                            "Time: %{x}<br>"
+                            "Price: %{y:.2f} DKK/MWh"
+                            "<extra></extra>"
+                        )
                     )
-                ))
+                )
 
             figure.update_layout(
-                title=f"Electricity Day-Ahead Prices (DK1) - {days} Days",
+                title=f"Electricity Day-Ahead Prices ({area}) - {days} Days",
                 xaxis_title="Timestamp",
                 yaxis_title="Price (DKK/MWh)",
                 xaxis=dict(tickangle=-45)
@@ -552,31 +643,27 @@ class WeatherDashboard:
             return figure
 
         # ----------------------------------------------
-        # UPDATE PRODUCTION GRAPH
+        # ENERGY PRODUCTION GRAPH
         # ----------------------------------------------
 
         @self.app.callback(
             Output("production-graph", "figure"),
             Input("electricity-range", "data"),
-            Input("data-refresh", "n_intervals")
+            Input("data-refresh", "n_intervals"),
+            Input("selected-area", "data")
         )
-        def update_production_graph(days, n):
+        def update_production_graph(days, n, area):
 
-            if days is None:
-                days = 7
+            days = days or 7
+            area = area or "DK1"
 
-            production = self.get_production(days)
+            production = self.get_production(days, area)
+
+            records = self.get_records(production)
 
             figure = go.Figure()
 
-            if production:
-
-                records = production.get("records", [])
-
-                records = [
-                    record for record in records
-                    if record.get("timestamp") is not None
-                ]
+            if records:
 
                 timestamps = [
                     record["timestamp"]
@@ -586,8 +673,9 @@ class WeatherDashboard:
                 # Wind production: offshore + onshore
 
                 wind = [
+
                     sum(
-                        record.get(column) or 0
+                        self.get_number(record, column) or 0
                         for column in [
                             "offshore_wind_lt100mw_mwh",
                             "offshore_wind_ge100mw_mwh",
@@ -595,14 +683,16 @@ class WeatherDashboard:
                             "onshore_wind_ge50kw_mwh"
                         ]
                     )
+
                     for record in records
                 ]
 
                 # Solar production
 
                 solar = [
+
                     sum(
-                        record.get(column) or 0
+                        self.get_number(record, column) or 0
                         for column in [
                             "solar_power_lt10kw_mwh",
                             "solar_power_ge10_lt40kw_mwh",
@@ -610,39 +700,46 @@ class WeatherDashboard:
                             "solar_power_self_consumption_mwh"
                         ]
                     )
+
                     for record in records
                 ]
 
                 # Central power production
 
                 central = [
-                    record.get("central_power_mwh")
+                    self.get_number(record, "central_power_mwh")
                     for record in records
                 ]
 
-                figure.add_trace(go.Scatter(
-                    x=timestamps,
-                    y=wind,
-                    name="Wind Production",
-                    mode="lines"
-                ))
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=wind,
+                        name="Wind Production",
+                        mode="lines"
+                    )
+                )
 
-                figure.add_trace(go.Scatter(
-                    x=timestamps,
-                    y=solar,
-                    name="Solar Production",
-                    mode="lines"
-                ))
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=solar,
+                        name="Solar Production",
+                        mode="lines"
+                    )
+                )
 
-                figure.add_trace(go.Scatter(
-                    x=timestamps,
-                    y=central,
-                    name="Central Power",
-                    mode="lines"
-                ))
+                figure.add_trace(
+                    go.Scatter(
+                        x=timestamps,
+                        y=central,
+                        name="Central Power",
+                        mode="lines"
+                    )
+                )
 
             figure.update_layout(
-                title=f"Energy Production (DK1) - {days} Days",
+                title=f"Energy Production ({area}) - {days} Days",
                 xaxis_title="Timestamp",
                 yaxis_title="Production (MWh)",
                 xaxis=dict(tickangle=-45),
@@ -660,13 +757,16 @@ class WeatherDashboard:
         self.start_websocket()
 
         try:
+
             self.app.run(
                 debug=True,
+                host="127.0.0.1",
                 port=8050,
                 use_reloader=False
             )
 
         finally:
+
             self.stop_event.set()
 
             if self.websocket_thread:

@@ -17,17 +17,25 @@ app = FastAPI(title="Big Data REST Service")
 
 latest_weather = None
 
+latest_predictions = {
+    "DK1": None,
+    "DK2": None
+}
+
 weather_lock = Lock()
+prediction_lock = Lock()
+
 stop_event = Event()
 
 consumer_thread = None
+prediction_consumer_thread = None
 
 
 # --------------------------------
 # PHOENIX CONNECTION
 # --------------------------------
 
-#PHOENIX_URL = "http://phoenix-queryserver:8765/"
+# PHOENIX_URL = "http://phoenix-queryserver:8765/"
 PHOENIX_URL = "http://192.168.87.173:8765/"
 
 
@@ -40,7 +48,7 @@ def get_phoenix_connection():
 
 
 # --------------------------------
-# KAFKA CONSUMER
+# WEATHER KAFKA CONSUMER
 # --------------------------------
 
 def consume_kafka():
@@ -92,7 +100,7 @@ def consume_kafka():
                         print(f"Received Kafka message: {weather_data}")
 
                     except Exception as e:
-                        print(f"Error processing Kafka message: {e}")
+                        print(f"Error processing weather message: {e}")
 
     except KafkaError as e:
         print(f"Kafka error: {e}")
@@ -105,7 +113,79 @@ def consume_kafka():
         if consumer is not None:
             consumer.close()
 
-        print("Kafka consumer stopped.")
+        print("Weather Kafka consumer stopped.")
+
+
+# --------------------------------
+# PREDICTION KAFKA CONSUMER
+# --------------------------------
+
+def consume_predictions():
+
+    consumer = None
+
+    try:
+
+        consumer = KafkaConsumer(
+            'predictions',
+            bootstrap_servers='192.168.87.173:9092',
+            auto_offset_reset='earliest',
+            enable_auto_commit=True,
+            group_id='predictions-group'
+        )
+
+        print("Kafka consumer started. Listening to topic: predictions")
+
+        while not stop_event.is_set():
+
+            messages = consumer.poll(timeout_ms=1000)
+
+            for records in messages.values():
+
+                for message in records:
+
+                    if message.value is None:
+                        continue
+
+                    try:
+
+                        decoded = message.value.decode('utf-8').strip()
+
+                        if not decoded:
+                            continue
+
+                        prediction_data = json.loads(decoded)
+
+                        area = prediction_data.get("price_area")
+
+                        if area in latest_predictions:
+
+                            with prediction_lock:
+                                latest_predictions[area] = prediction_data
+
+                            print(
+                                f"Received prediction for {area}: "
+                                f"{prediction_data}"
+                            )
+
+                        else:
+                            print(f"Unknown prediction area: {area}")
+
+                    except Exception as e:
+                        print(f"Error processing prediction message: {e}")
+
+    except KafkaError as e:
+        print(f"Kafka prediction error: {e}")
+
+    except Exception as e:
+        print(f"Prediction consumer error: {e}")
+
+    finally:
+
+        if consumer is not None:
+            consumer.close()
+
+        print("Prediction Kafka consumer stopped.")
 
 
 # --------------------------------
@@ -115,7 +195,7 @@ def consume_kafka():
 @app.on_event("startup")
 async def startup_event():
 
-    global consumer_thread
+    global consumer_thread, prediction_consumer_thread
 
     stop_event.clear()
 
@@ -124,7 +204,13 @@ async def startup_event():
         daemon=True
     )
 
+    prediction_consumer_thread = Thread(
+        target=consume_predictions,
+        daemon=True
+    )
+
     consumer_thread.start()
+    prediction_consumer_thread.start()
 
 
 # --------------------------------
@@ -138,6 +224,9 @@ async def shutdown_event():
 
     if consumer_thread is not None:
         consumer_thread.join(timeout=3)
+
+    if prediction_consumer_thread is not None:
+        prediction_consumer_thread.join(timeout=3)
 
     print("FastAPI shutting down.")
 
@@ -193,22 +282,53 @@ async def weather_websocket(websocket: WebSocket):
         print("Plotly client disconnected")
 
     except Exception as e:
-        print(f"WebSocket error: {e}")
+        print(f"Weather WebSocket error: {e}")
 
 
 # --------------------------------
-# LIVE AI PREDICTIONS
+# LIVE AI PREDICTIONS - REST
 # --------------------------------
 
 @app.get("/predictions")
 async def get_predictions():
 
-    return {
-        "predicted_temperature": 20.5,
-        "confidence": 0.94,
-        "timestamp": datetime.now().isoformat(),
-        "info": "Here goes livefeed from ai"
-    }
+    with prediction_lock:
+        return latest_predictions.copy()
+
+
+# --------------------------------
+# LIVE AI PREDICTIONS - WEBSOCKET
+# --------------------------------
+
+@app.websocket("/ws/predictions")
+async def predictions_websocket(websocket: WebSocket):
+
+    await websocket.accept()
+
+    print("Plotly client connected to predictions WebSocket")
+
+    last_predictions = None
+
+    try:
+
+        while True:
+
+            with prediction_lock:
+                predictions = latest_predictions.copy()
+
+            if predictions != last_predictions:
+
+                await websocket.send_json(predictions)
+
+                last_predictions = predictions
+
+            await asyncio.sleep(0.5)
+
+    except WebSocketDisconnect:
+        print("Plotly client disconnected from predictions")
+
+    except Exception as e:
+        print(f"Prediction WebSocket error: {e}")
 
 
 # --------------------------------
@@ -560,7 +680,7 @@ async def consume_weather():
 # --------------------------------
 
 @app.get("/consume_predictions")
-async def consume_predictions():
+async def consume_predictions_endpoint():
 
     return await get_predictions()
 
