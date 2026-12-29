@@ -145,7 +145,7 @@ class WeatherDashboard:
                 data=7
             ),
 
-            html.Div([
+                        html.Div([
 
                 html.Button(
                     f"{days} Day{'s' if days > 1 else ''}",
@@ -158,7 +158,7 @@ class WeatherDashboard:
                     }
                 )
 
-                for days in range(1, 8)
+                for days in [1, 7, 30]
 
             ]),
 
@@ -540,7 +540,7 @@ class WeatherDashboard:
 
             *[
                 Input(f"electricity-{days}-day", "n_clicks")
-                for days in range(1, 8)
+                for days in [1, 7, 30]
             ],
 
             prevent_initial_call=True
