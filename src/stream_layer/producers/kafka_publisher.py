@@ -77,7 +77,7 @@ def run_producer(
     poll_seconds,
     once=False,
     dry_run=False,
-    should_poll=False
+    should_poll=None    
 ): 
     if dry_run:
         events = list(fetch_events())
