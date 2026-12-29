@@ -22,7 +22,12 @@ print(defaults["partitions"])
 print(defaults["retention_ms"])
 print(defaults["cleanup_policy"])
 
-for topic in config["topics"].values():
+topics = dict.fromkeys([
+    *config["topics"].values(),
+    *config["processed_topics"].values()
+])
+
+for topic in topics:
     print(topic)
 PY
 )

@@ -13,4 +13,5 @@ dependencies = [
 dev = [
     "ipykernel>=7.4.0",
     "jupyterlab>=4.6.7",
+    "pyspark==3.5.6",
 ]

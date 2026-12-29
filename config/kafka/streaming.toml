@@ -22,3 +22,20 @@ max_cached_events = 10000
 partitions = 2
 retention_ms = 604800000
 cleanup_policy = "delete"
+
+[consumer]
+starting_offsets = "earliest"
+max_offsets_per_trigger = 10000
+fail_on_data_loss = true
+
+[processed_topics]
+realtime = "electricity.production.processed"
+prices = "electricity.prices.processed"
+weather = "weather"
+
+[processing]
+realtime_watermark = "2 hours"
+prices_watermark = "24 hours"
+weather_watermark = "6 hours"
+trigger_interval = "30 seconds"
+shuffle_partitions = 2
