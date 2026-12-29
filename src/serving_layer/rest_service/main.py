@@ -6,7 +6,7 @@ import json
 import asyncio
 from datetime import datetime
 from threading import Thread, Lock, Event
-
+import os
 
 app = FastAPI(title="Big Data REST Service")
 
@@ -36,8 +36,25 @@ prediction_consumer_thread = None
 # --------------------------------
 
 # PHOENIX_URL = "http://phoenix-queryserver:8765/"
-PHOENIX_URL = "http://192.168.87.173:8765/"
+PHOENIX_URL = os.getenv(
+    "PHOENIX_URL",
+    "http://localhost:8765/"
+)
 
+KAFKA_BOOTSTRAP_SERVERS = os.getenv(
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "localhost:9092"
+)
+
+WEATHER_TOPIC = os.getenv(
+    "WEATHER_TOPIC",
+    "weather"
+)
+
+ML_OUTPUT_TOPIC = os.getenv(
+    "ML_OUTPUT_TOPIC",
+    "ml-predictions"
+)
 
 def get_phoenix_connection():
 
@@ -60,14 +77,14 @@ def consume_kafka():
     try:
 
         consumer = KafkaConsumer(
-            'weather',
-            bootstrap_servers='192.168.87.173:9092',
+            WEATHER_TOPIC,
+            bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
             auto_offset_reset='earliest',
             enable_auto_commit=True,
             group_id='weather-group'
         )
 
-        print("Kafka consumer started. Listening to topic: weather")
+        print(f"Kafka consumer started. Listening to topic: {WEATHER_TOPIC}")
 
         while not stop_event.is_set():
 
@@ -127,14 +144,14 @@ def consume_predictions():
     try:
 
         consumer = KafkaConsumer(
-            'predictions',
-            bootstrap_servers='192.168.87.173:9092',
+            ML_OUTPUT_TOPIC,
+            bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
             auto_offset_reset='earliest',
             enable_auto_commit=True,
             group_id='predictions-group'
         )
 
-        print("Kafka consumer started. Listening to topic: predictions")
+        print(f"Kafka consumer started. Listening to topic: {ML_OUTPUT_TOPIC}")
 
         while not stop_event.is_set():
 

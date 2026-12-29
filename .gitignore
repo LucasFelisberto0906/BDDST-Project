@@ -31,3 +31,6 @@ Thumbs.db
 # Data
 data/checkpoints/
 data/processed/streaming/
+
+# Java build artifacts
+*.class

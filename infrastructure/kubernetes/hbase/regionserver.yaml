@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hbase-regionserver
+spec:
+  clusterIP: None
+  selector:
+    app: hbase-regionserver
+  ports:
+    - name: rpc
+      port: 16020
+      targetPort: 16020
+    - name: web
+      port: 16030
+      targetPort: 16030
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: hbase-regionserver
+spec:
+  serviceName: hbase-regionserver
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hbase-regionserver
+  template:
+    metadata:
+      labels:
+        app: hbase-regionserver
+    spec:
+      containers:
+        - name: hbase-regionserver
+          image: oci.stackable.tech/sdp/hbase:2.6.6-stackable26.7.0
+          imagePullPolicy: IfNotPresent
+          command: ["hbase", "regionserver", "start"]
+          env:
+            - name: HBASE_MANAGES_ZK
+              value: "false"
+            - name: HBASE_CONF_DIR
+              value: /etc/hbase/conf
+            - name: HBASE_HEAPSIZE
+              value: "1024"
+          ports:
+            - name: rpc
+              containerPort: 16020
+            - name: web
+              containerPort: 16030
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1536Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: hbase-config
+              mountPath: /etc/hbase/conf
+              readOnly: true
+      volumes:
+        - name: hbase-config
+          configMap:
+            name: hbase-config

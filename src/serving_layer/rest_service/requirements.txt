@@ -1,3 +1,6 @@
 fastapi
-uvicorn
-phoenixdb
+uvicorn[standard]
+kafka-python
+SQLAlchemy
+protobuf==3.20.3
+requests
