@@ -39,3 +39,8 @@ prices_watermark = "24 hours"
 weather_watermark = "6 hours"
 trigger_interval = "30 seconds"
 shuffle_partitions = 2
+
+[ml_topics]
+input = "ml-features"
+output = "ml-predictions"
+

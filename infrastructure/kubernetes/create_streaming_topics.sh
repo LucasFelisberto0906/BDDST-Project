@@ -12,6 +12,7 @@ cd "$(dirname "$0")/../.."
 
 CONFIG_VALUES=$(uv run --locked python - <<'PY'
 import tomllib
+import os
 
 with open("config/kafka/streaming.toml", "rb") as file:
     config = tomllib.load(file)
@@ -24,7 +25,9 @@ print(defaults["cleanup_policy"])
 
 topics = dict.fromkeys([
     *config["topics"].values(),
-    *config["processed_topics"].values()
+    *config["processed_topics"].values(),
+    os.getenv("ML_INPUT_TOPIC", config["ml_topics"]["input"]),
+    os.getenv("ML_OUTPUT_TOPIC", config["ml_topics"]["output"]),
 ])
 
 for topic in topics:

@@ -6,9 +6,11 @@ cd "$(dirname "$0")/../.."
 
 KAFKA_CONTAINER="${KAFKA_CONTAINER:-bddst-kafka}"
 KAFKA_INTERNAL_BROKER="${KAFKA_INTERNAL_BROKER:-localhost:9092}"
+KAFKA_REPLICATION_FACTOR="${KAFKA_REPLICATION_FACTOR:-1}"
 
 CONFIG_VALUES=$(uv run --locked python - <<'PY'
 import tomllib
+import os
 
 with open("config/kafka/streaming.toml", "rb") as file:
     config = tomllib.load(file)
@@ -21,7 +23,9 @@ print(defaults["cleanup_policy"])
 
 topics = dict.fromkeys([
     *config["topics"].values(),
-    *config["processed_topics"].values()
+    *config["processed_topics"].values(),
+    os.getenv("ML_INPUT_TOPIC", config["ml_topics"]["input"]),
+    os.getenv("ML_OUTPUT_TOPIC", config["ml_topics"]["output"]),
 ])
 
 for topic in topics:
@@ -45,7 +49,7 @@ for TOPIC in "${TOPICS[@]}"; do
         --if-not-exists \
         --topic "$TOPIC" \
         --partitions "$PARTITIONS" \
-        --replication-factor 1 \
+        --replication-factor "$KAFKA_REPLICATION_FACTOR" \
         --config "retention.ms=$RETENTION_MS" \
         --config "cleanup.policy=$CLEANUP_POLICY"
 
