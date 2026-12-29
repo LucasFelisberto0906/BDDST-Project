@@ -1,0 +1,31 @@
+{
+    "model_version": "price-v4",
+    "area": "DK2",
+    "method": "model",
+    "algorithm": "Ridge Regression",
+    "features": [
+        "price_24h",
+        "price_48h",
+        "price_168h",
+        "price_72h",
+        "price_96h",
+        "price_336h",
+        "hour_sin",
+        "hour_cos",
+        "day_of_week",
+        "weekend"
+    ],
+    "feature_options": {
+        "extra_lags": true,
+        "daily_stats": false
+    },
+    "metrics": {
+        "baseline_mae": 320.80613350471504,
+        "model_mae": 289.1937338017715,
+        "baseline_rmse": 448.05633800290326,
+        "model_rmse": 376.0016046941667
+    },
+    "trained_before": "2026-11-01",
+    "training_samples": 3643,
+    "trained_at": "2026-12-24T11:41:42.741036+00:00"
+}
