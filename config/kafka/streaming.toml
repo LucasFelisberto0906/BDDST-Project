@@ -1,0 +1,24 @@
+[topics]
+realtime = "electricity.production.raw"
+prices = "electricity.prices.raw"
+weather =  "weather.raw"
+
+[polling]
+realtime_seconds = 300
+prices_seconds = 300
+weather_seconds = 300
+realtime_lookback = "-PT30M"
+weather_lookback_hours = 3
+
+[prices]
+timezone = "Europe/Copenhagen"
+publication_start_hour = 13
+publication_end_hour = 14
+
+[producer]
+max_cached_events = 10000
+
+[topic_defaults]
+partitions = 2
+retention_ms = 604800000
+cleanup_policy = "delete"
