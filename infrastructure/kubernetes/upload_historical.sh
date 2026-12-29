@@ -2,9 +2,9 @@
 
 set -euo pipefail
 
-NAMESPACE="${1:-nuram26-personal}"
+NAMESPACE="${1:-bd-gr-08}"
 
-LOCAL_DIR="data/raw/historical"
+LOCAL_DIR="{RAW_DIR:-data/raw/historical}"
 HDFS_BASE="/data/danish-electricity-intelligence"
 HDFS_RAW="$HDFS_BASE/raw/historical"
 

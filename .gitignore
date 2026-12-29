@@ -27,3 +27,7 @@ __pycache__/
 # Operating systems
 .DS_Store
 Thumbs.db
+
+# Data
+data/checkpoints/streaming/
+data/processed/streaming/

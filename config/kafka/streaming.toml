@@ -1,0 +1,41 @@
+[topics]
+realtime = "electricity.production.raw"
+prices = "electricity.prices.raw"
+weather =  "weather.raw"
+
+[polling]
+realtime_seconds = 300
+prices_seconds = 300
+weather_seconds = 300
+realtime_lookback = "-PT30M"
+weather_lookback_hours = 3
+
+[prices]
+timezone = "Europe/Copenhagen"
+publication_start_hour = 13
+publication_end_hour = 14
+
+[producer]
+max_cached_events = 10000
+
+[topic_defaults]
+partitions = 2
+retention_ms = 604800000
+cleanup_policy = "delete"
+
+[consumer]
+starting_offsets = "earliest"
+max_offsets_per_trigger = 10000
+fail_on_data_loss = true
+
+[processed_topics]
+realtime = "electricity.production.processed"
+prices = "electricity.prices.processed"
+weather = "weather"
+
+[processing]
+realtime_watermark = "2 hours"
+prices_watermark = "24 hours"
+weather_watermark = "6 hours"
+trigger_interval = "30 seconds"
+shuffle_partitions = 2

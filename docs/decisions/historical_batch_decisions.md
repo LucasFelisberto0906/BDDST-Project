@@ -117,3 +117,24 @@
 The historical batch architecture demonstrates distributed storage, distributed processing, heterogeneous data integration, automated execution and measurable data-quality results.
 
 The implementation provides a functional foundation for downstream machine-learning and serving components. However, production-grade high availability, formal scalability benchmarking and complete downstream integration remain outside the verified implementation scope.
+
+## ADR-017 — Explicit Schema Definition for Historical Data Processing
+Status: Proposed, pending cluster validation.
+
+**Context**
+
+The historical processing pipeline integrates heterogeneous JSON and GeoJSON datasets containing nested structures and different numerical and temporal attributes.
+
+**Decision**
+
+Define explicit Spark schemas using StructType, StructField and ArrayType for each historical data source.
+
+**Alternatives considered**
+Automatic schema inference was considered because it simplifies development and facilitates exploratory data analysis.
+
+**Rationale**
+Explicit schemas provide predictable data types, reduce schema inference overhead and establish a consistent structure for downstream transformations.
+
+**Consequences**
+
+Schema definitions must be maintained whenever relevant source attributes change. Explicit schemas also require complementary data quality checks to identify missing values and semantic inconsistencies.
