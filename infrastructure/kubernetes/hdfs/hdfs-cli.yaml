@@ -1,0 +1,43 @@
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hdfs-cli
+spec:
+  restartPolicy: Always
+
+  initContainers:
+    - name: init-config
+      image: apache/hadoop:3
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - cp -rT /opt/hadoop/etc/hadoop /config && cp -rT /hdfs-config /config
+      volumeMounts:
+        - name: hdfs-config-map
+          mountPath: /hdfs-config
+        - name: hdfs-config
+          mountPath: /config
+
+  containers:
+    - name: hadoop
+      image: apache/hadoop:3
+      imagePullPolicy: IfNotPresent
+      args:
+        - bash
+      env:
+        - name: HADOOP_USER_NAME
+          value: root
+      stdin: true
+      tty: true
+      volumeMounts:
+        - name: hdfs-config
+          mountPath: /opt/hadoop/etc/hadoop
+
+  volumes:
+    - name: hdfs-config-map
+      configMap:
+        name: hdfs-config
+    - name: hdfs-config
+      emptyDir: {}
