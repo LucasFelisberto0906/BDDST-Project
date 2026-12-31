@@ -1,0 +1,23 @@
+{
+  "before": {
+    "DK1": null,
+    "DK2": null
+  },
+  "after": {
+    "DK1": {
+      "price_area": "DK1",
+      "station_id": "06120",
+      "temperature": 5.5,
+      "wind_speed": 4.63,
+      "timestamp": "2026-12-31T10:00:00+00:00"
+    },
+    "DK2": {
+      "price_area": "DK2",
+      "station_id": "06188",
+      "temperature": 5.24,
+      "wind_speed": 2.26,
+      "timestamp": "2026-12-31T10:00:00+00:00"
+    }
+  },
+  "note": "The REST cache may contain old values; this is not proof of fresh delivery."
+}

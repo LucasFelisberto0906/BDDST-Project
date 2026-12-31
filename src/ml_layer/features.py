@@ -55,7 +55,7 @@ def make_features(
     X["hour_sin"] = np.sin(2 * np.pi * local.hour / 24)
     X["hour_cos"] = np.cos(2 * np.pi * local.hour / 24)
     X["day_of_week"] = local.dayofweek
-    X["weekend"] = (local.dayofweek >= 5).astype(int)
+    X["weekend"] = (local.day_of_week >= 5).astype(int)
 
     # Historical daily price statistics
     if daily_stats:

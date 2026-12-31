@@ -12,65 +12,101 @@ spark.sparkContext.setLogLevel("WARN")
 
 PROCESSED_PATH = (
     "hdfs://namenode:9000"
-    "/data/danish-electricity-intelligence/processed/historical"
+    "/data/danish-electricity-intelligence/processed"
 )
 
-# Read the persisted Parquet dataset
-df = spark.read.parquet(PROCESSED_PATH)
+PRODUCTION_REQUIRED = [
+    "GrossConsumptionMWh",
+    "OffshoreWindLt100MW_MWh", "OffshoreWindGe100MW_MWh",
+    "OnshoreWindLt50kW_MWh", "OnshoreWindGe50kW_MWh",
+    "SolarPowerLt10kW_MWh", "SolarPowerGe10Lt40kW_MWh",
+    "SolarPowerGe40kW_MWh", "SolarPowerSelfConMWh",
+]
 
-print("\n--- Stored Dataset Schema ---")
-df.printSchema()
+PRODUCTION_OPTIONAL = [
+    "CentralPowerMWh",
+    "LocalPowerMWh",
+    "CommercialPowerMWh",
+    "LocalPowerSelfConMWh",
+    "HydroPowerMWh",
+    "PowerToHeatMWh",
+]
 
-print("\n--- Stored Dataset Sample ---")
-df.orderBy("PriceArea", "HourUTC").show(10, truncate=False)
+DATASETS = [
+    ("prices", "TimeUTC", ["DayAheadPriceEUR", "DayAheadPriceDKK"], []),
+    ("production", "HourUTC", PRODUCTION_REQUIRED, PRODUCTION_OPTIONAL),
+    ("weather", "HourUTC", ["TemperatureC", "WindSpeedMS"], []),
+    ("historical", "HourUTC", [
+        "AvgPriceDKK", "AvgPriceEUR", "GrossConsumptionMWh",
+        "WindProductionMWh", "SolarProductionMWh",
+        "TemperatureC", "WindSpeedMS",
+    ], []),
+]
 
-# Validate record count
-record_count = df.count()
-print(f"Total records: {record_count}")
+try:
+    for name, time_col, required, optional in DATASETS:
+        print(f"\n--- Validating persisted {name} ---")
+        df = spark.read.parquet(f"{PROCESSED_PATH}/{name}")
+        keys = ["PriceArea", time_col]
+        expected = set(keys + required + optional)
+        missing = expected - set(df.columns)
+        if missing:
+            raise ValueError(f"{name}: missing columns {sorted(missing)}")
 
-# Validate regional coverage
-df.groupBy("PriceArea").agg(
-    F.count("*").alias("Records"),
-    F.min("HourUTC").alias("StartUTC"),
-    F.max("HourUTC").alias("EndUTC")
-).show(truncate=False)
+        schema = dict(df.dtypes)
+        if schema["PriceArea"] != "string" or schema[time_col] != "timestamp":
+            raise ValueError(f"{name}: invalid key types")
+        if any(schema[field] != "double" for field in required + optional):
+            raise ValueError(f"{name}: invalid numeric field types")
 
-# Validate duplicate keys
-duplicates = (
-    df.groupBy("PriceArea", "HourUTC")
-    .count()
-    .filter(F.col("count") > 1)
-    .count()
-)
+        invalid = (
+            F.col("PriceArea").isNull()
+            | (~F.col("PriceArea").isin("DK1", "DK2"))
+            | F.col(time_col).isNull()
+            | (F.col(time_col) != F.date_trunc("minute", F.col(time_col)))
+        )
+        if name == "prices":
+            invalid = invalid | (~F.minute(time_col).isin(0, 15, 30, 45))
+        else:
+            invalid = invalid | (
+                F.col(time_col) != F.date_trunc("hour", F.col(time_col))
+            )
 
-print(f"Duplicate keys: {duplicates}")
+        for field in required:
+            invalid = invalid | F.col(field).isNull() | F.isnan(field) | (
+                F.abs(F.col(field)) >= float("inf")
+            )
+        for field in optional:
+            invalid = invalid | (
+                F.col(field).isNotNull() & (
+                    F.isnan(field) | (F.abs(F.col(field)) >= float("inf"))
+                )
+            )
+        if "WindSpeedMS" in required:
+            invalid = invalid | (F.col("WindSpeedMS") < 0)
 
-# Validate missing values
-null_records = df.count() - df.dropna().count()
-print(f"Records containing null values: {null_records}")
+        coverage = df.groupBy("PriceArea").agg(
+            F.count("*").alias("Records"),
+            F.min(time_col).alias("StartUTC"),
+            F.max(time_col).alias("EndUTC"),
+            F.sum(F.when(invalid, 1).otherwise(0)).alias("InvalidRecords"),
+        ).collect()
 
+        for row in coverage:
+            print(row.asDict())
+        if {row["PriceArea"] for row in coverage} != {"DK1", "DK2"}:
+            raise ValueError(f"{name}: missing or unexpected regions")
+        if any(row["InvalidRecords"] for row in coverage):
+            raise ValueError(f"{name}: invalid records")
 
-# Enforce data-quality requirements
-if record_count == 0:
-    raise ValueError("Validation failed: Dataset is empty.")
+        duplicates = df.groupBy(*keys).count().filter(
+            F.col("count") > 1
+        ).count()
+        print(f"Total records: {sum(row['Records'] for row in coverage)}")
+        print(f"Duplicate keys: {duplicates}")
+        if duplicates:
+            raise ValueError(f"{name}: duplicate keys")
 
-if duplicates > 0:
-    raise ValueError("Validation failed: Duplicate keys detected.")
-
-if null_records > 0:
-    raise ValueError("Validation failed: Missing values detected.")
-
-# Verify expected electricity regions
-actual_regions = {
-    row["PriceArea"]
-    for row in df.select("PriceArea").distinct().collect()
-}
-
-if actual_regions != {"DK1", "DK2"}:
-    raise ValueError(
-        f"Validation failed: Unexpected regions {actual_regions}"
-    )
-
-print("\n--- All Data Quality Checks Passed ---")
-
-spark.stop()
+    print("\n--- All Data Quality Checks Passed ---")
+finally:
+    spark.stop()

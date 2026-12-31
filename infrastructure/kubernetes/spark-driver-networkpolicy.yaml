@@ -28,3 +28,30 @@ spec:
 
         - port: 37001
           protocol: TCP
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+
+metadata:
+  name: spark-worker-communication
+
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: worker
+      app.kubernetes.io/instance: spark
+      app.kubernetes.io/name: spark
+
+  policyTypes:
+    - Ingress
+
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: spark
+              app.kubernetes.io/name: spark
+
+      ports:
+        - protocol: TCP

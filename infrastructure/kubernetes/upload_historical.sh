@@ -2,9 +2,11 @@
 
 set -euo pipefail
 
-NAMESPACE="${1:-bd-gr-08}"
+NAMESPACE="${1:-${K8S_NAMESPACE:-}}"
 
-LOCAL_DIR="{RAW_DIR:-data/raw/historical}"
+: "${NAMESPACE:?Provide a namespace or set K8S_NAMESPACE}"
+
+LOCAL_DIR="${RAW_DIR:-data/raw/historical}"
 HDFS_BASE="/data/danish-electricity-intelligence"
 HDFS_RAW="$HDFS_BASE/raw/historical"
 

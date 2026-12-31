@@ -1,0 +1,557 @@
+--- a/src/batch_layer/historical_processing.py
++++ b/src/batch_layer/historical_processing.py
+@@ -40,6 +40,13 @@
+     StructField("HourUTC", StringType(), True),
+     StructField("PriceArea", StringType(), True),
+     StructField("GrossConsumptionMWh", DoubleType(), True),
++
++    StructField("CentralPowerMWh", DoubleType(), True),
++    StructField("LocalPowerMWh", DoubleType(), True),
++    StructField("CommercialPowerMWh", DoubleType(), True),
++    StructField("LocalPowerSelfConMWh", DoubleType(), True),
++    StructField("HydroPowerMWh", DoubleType(), True),
++    StructField("PowerToHeatMWh", DoubleType(), True),
+ 
+     StructField("OffshoreWindLt100MW_MWh", DoubleType(), True),
+     StructField("OffshoreWindGe100MW_MWh", DoubleType(), True),
+@@ -210,6 +217,19 @@
+ prices_clean = prices_parsed.filter(valid_price)
+ prices_invalid = prices_parsed.filter(~valid_price)
+ 
++# The serving table retains the original 15-minute resolution.
++serving_prices = prices_clean.select(
++    "PriceArea",
++    F.col("TimestampUTC").alias("TimeUTC"),
++    "DayAheadPriceEUR",
++    "DayAheadPriceDKK"
++)
++
++if serving_prices.groupBy("PriceArea", "TimeUTC").count().filter(
++    F.col("count") > 1
++).limit(1).count():
++    raise ValueError("Duplicate 15-minute electricity price keys")
++
+ print("\n--- Electricity Price Quality ---")
+ 
+ prices_parsed.groupBy("PriceArea").agg(
+@@ -289,6 +309,22 @@
+         & F.col(field).isNotNull()
+         & (~F.isnan(field))
+         & (F.abs(F.col(field)) < float("inf"))
++    )
++
++# These serving attributes may be missing in the source, but must be
++# finite if supplied. Missing values remain NULL, not zero.
++optional_production_fields = [
++    "CentralPowerMWh",
++    "LocalPowerMWh",
++    "CommercialPowerMWh",
++    "LocalPowerSelfConMWh",
++    "HydroPowerMWh",
++    "PowerToHeatMWh",
++]
++for field in optional_production_fields:
++    valid_production = valid_production & (
++        F.col(field).isNull()
++        | ((~F.isnan(field)) & (F.abs(F.col(field)) < float("inf")))
+     )
+ 
+ valid_production = F.coalesce(
+@@ -581,24 +617,30 @@
+ ).show(truncate=False)
+ 
+ 
+-# Define the processed HDFS destination
++# Store each validated source independently as well as the integrated
++# hourly dataset. Prices and production retain their own coverage.
+ PROCESSED_PATH = (
+     "hdfs://namenode:9000"
+-    "/data/danish-electricity-intelligence/processed/historical"
+-)
+-
+-# Store the integrated dataset as partitioned Parquet
+-(
+-    historical_dataset
+-    .repartition("PriceArea")
+-    .write
+-    .mode("overwrite")
+-    .option("compression", "snappy")
+-    .partitionBy("PriceArea")
+-    .parquet(PROCESSED_PATH)
+-)
+-
+-print("\n--- Historical Dataset Successfully Stored ---")
+-print(f"Output location: {PROCESSED_PATH}")
++    "/data/danish-electricity-intelligence/processed"
++)
++
++for name, frame in [
++    ("prices", serving_prices),
++    ("production", production_valid),
++    ("weather", hourly_weather),
++    ("historical", historical_dataset),
++]:
++    destination = f"{PROCESSED_PATH}/{name}"
++    (
++        frame.repartition("PriceArea")
++        .write
++        .mode("overwrite")
++        .option("compression", "snappy")
++        .partitionBy("PriceArea")
++        .parquet(destination)
++    )
++    print(f"Stored {name}: {destination}")
++
++print("\n--- All Historical Datasets Successfully Stored ---")
+ 
+ spark.stop()
+--- a/src/batch_layer/validate_historical.py
++++ b/src/batch_layer/validate_historical.py
+@@ -12,65 +12,101 @@
+ 
+ PROCESSED_PATH = (
+     "hdfs://namenode:9000"
+-    "/data/danish-electricity-intelligence/processed/historical"
++    "/data/danish-electricity-intelligence/processed"
+ )
+ 
+-# Read the persisted Parquet dataset
+-df = spark.read.parquet(PROCESSED_PATH)
++PRODUCTION_REQUIRED = [
++    "GrossConsumptionMWh",
++    "OffshoreWindLt100MW_MWh", "OffshoreWindGe100MW_MWh",
++    "OnshoreWindLt50kW_MWh", "OnshoreWindGe50kW_MWh",
++    "SolarPowerLt10kW_MWh", "SolarPowerGe10Lt40kW_MWh",
++    "SolarPowerGe40kW_MWh", "SolarPowerSelfConMWh",
++]
+ 
+-print("\n--- Stored Dataset Schema ---")
+-df.printSchema()
++PRODUCTION_OPTIONAL = [
++    "CentralPowerMWh",
++    "LocalPowerMWh",
++    "CommercialPowerMWh",
++    "LocalPowerSelfConMWh",
++    "HydroPowerMWh",
++    "PowerToHeatMWh",
++]
+ 
+-print("\n--- Stored Dataset Sample ---")
+-df.orderBy("PriceArea", "HourUTC").show(10, truncate=False)
++DATASETS = [
++    ("prices", "TimeUTC", ["DayAheadPriceEUR", "DayAheadPriceDKK"], []),
++    ("production", "HourUTC", PRODUCTION_REQUIRED, PRODUCTION_OPTIONAL),
++    ("weather", "HourUTC", ["TemperatureC", "WindSpeedMS"], []),
++    ("historical", "HourUTC", [
++        "AvgPriceDKK", "AvgPriceEUR", "GrossConsumptionMWh",
++        "WindProductionMWh", "SolarProductionMWh",
++        "TemperatureC", "WindSpeedMS",
++    ], []),
++]
+ 
+-# Validate record count
+-record_count = df.count()
+-print(f"Total records: {record_count}")
++try:
++    for name, time_col, required, optional in DATASETS:
++        print(f"\n--- Validating persisted {name} ---")
++        df = spark.read.parquet(f"{PROCESSED_PATH}/{name}")
++        keys = ["PriceArea", time_col]
++        expected = set(keys + required + optional)
++        missing = expected - set(df.columns)
++        if missing:
++            raise ValueError(f"{name}: missing columns {sorted(missing)}")
+ 
+-# Validate regional coverage
+-df.groupBy("PriceArea").agg(
+-    F.count("*").alias("Records"),
+-    F.min("HourUTC").alias("StartUTC"),
+-    F.max("HourUTC").alias("EndUTC")
+-).show(truncate=False)
++        schema = dict(df.dtypes)
++        if schema["PriceArea"] != "string" or schema[time_col] != "timestamp":
++            raise ValueError(f"{name}: invalid key types")
++        if any(schema[field] != "double" for field in required + optional):
++            raise ValueError(f"{name}: invalid numeric field types")
+ 
+-# Validate duplicate keys
+-duplicates = (
+-    df.groupBy("PriceArea", "HourUTC")
+-    .count()
+-    .filter(F.col("count") > 1)
+-    .count()
+-)
++        invalid = (
++            F.col("PriceArea").isNull()
++            | (~F.col("PriceArea").isin("DK1", "DK2"))
++            | F.col(time_col).isNull()
++            | (F.col(time_col) != F.date_trunc("minute", F.col(time_col)))
++        )
++        if name == "prices":
++            invalid = invalid | (~F.minute(time_col).isin(0, 15, 30, 45))
++        else:
++            invalid = invalid | (
++                F.col(time_col) != F.date_trunc("hour", F.col(time_col))
++            )
+ 
+-print(f"Duplicate keys: {duplicates}")
++        for field in required:
++            invalid = invalid | F.col(field).isNull() | F.isnan(field) | (
++                F.abs(F.col(field)) >= float("inf")
++            )
++        for field in optional:
++            invalid = invalid | (
++                F.col(field).isNotNull() & (
++                    F.isnan(field) | (F.abs(F.col(field)) >= float("inf"))
++                )
++            )
++        if "WindSpeedMS" in required:
++            invalid = invalid | (F.col("WindSpeedMS") < 0)
+ 
+-# Validate missing values
+-null_records = df.count() - df.dropna().count()
+-print(f"Records containing null values: {null_records}")
++        coverage = df.groupBy("PriceArea").agg(
++            F.count("*").alias("Records"),
++            F.min(time_col).alias("StartUTC"),
++            F.max(time_col).alias("EndUTC"),
++            F.sum(F.when(invalid, 1).otherwise(0)).alias("InvalidRecords"),
++        ).collect()
+ 
++        for row in coverage:
++            print(row.asDict())
++        if {row["PriceArea"] for row in coverage} != {"DK1", "DK2"}:
++            raise ValueError(f"{name}: missing or unexpected regions")
++        if any(row["InvalidRecords"] for row in coverage):
++            raise ValueError(f"{name}: invalid records")
+ 
+-# Enforce data-quality requirements
+-if record_count == 0:
+-    raise ValueError("Validation failed: Dataset is empty.")
++        duplicates = df.groupBy(*keys).count().filter(
++            F.col("count") > 1
++        ).count()
++        print(f"Total records: {sum(row['Records'] for row in coverage)}")
++        print(f"Duplicate keys: {duplicates}")
++        if duplicates:
++            raise ValueError(f"{name}: duplicate keys")
+ 
+-if duplicates > 0:
+-    raise ValueError("Validation failed: Duplicate keys detected.")
+-
+-if null_records > 0:
+-    raise ValueError("Validation failed: Missing values detected.")
+-
+-# Verify expected electricity regions
+-actual_regions = {
+-    row["PriceArea"]
+-    for row in df.select("PriceArea").distinct().collect()
+-}
+-
+-if actual_regions != {"DK1", "DK2"}:
+-    raise ValueError(
+-        f"Validation failed: Unexpected regions {actual_regions}"
+-    )
+-
+-print("\n--- All Data Quality Checks Passed ---")
+-
+-spark.stop()
++    print("\n--- All Data Quality Checks Passed ---")
++finally:
++    spark.stop()
+--- a/src/serving_layer/prepare_historical_data.py
++++ b/src/serving_layer/prepare_historical_data.py
+@@ -1,11 +1,8 @@
+-import csv
+-import json
++import argparse
+ from pathlib import Path
+ 
+-RAW_DIR = Path("data/raw/historical")
+-OUTPUT_DIR = Path("data/processed/serving")
+-
+-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
++import numpy as np
++import pandas as pd
+ 
+ PRICE_FIELDS = [
+     "PriceArea",
+@@ -34,38 +31,71 @@
+     "PowerToHeatMWh",
+ ]
+ 
++ENERGY_WEATHER_FIELDS = [
++    "PriceArea", "HourUTC", "AvgPriceDKK", "AvgPriceEUR",
++    "GrossConsumptionMWh", "WindProductionMWh", "SolarProductionMWh",
++    "TemperatureC", "WindSpeedMS",
++]
+ 
+-def export_dataset(dataset, fields, output_name):
+-    output_path = OUTPUT_DIR / output_name
+-    count = 0
++OPTIONAL_PRODUCTION_FIELDS = {
++    "CentralPowerMWh",
++    "LocalPowerMWh",
++    "CommercialPowerMWh",
++    "LocalPowerSelfConMWh",
++    "HydroPowerMWh",
++    "PowerToHeatMWh",
++}
+ 
+-    with output_path.open(
+-        "w", newline="", encoding="utf-8"
+-    ) as output:
+-        writer = csv.writer(output)
+ 
+-        for area in ["DK1", "DK2"]:
+-            input_path = RAW_DIR / f"{dataset}_{area}.json"
++def export_dataset(input_dir, output_dir, dataset, fields, output_name,
++                   optional=()):
++    # Read Spark output, including PriceArea from the Parquet partition.
++    frame = pd.read_parquet(input_dir / dataset, columns=fields)
++    if set(frame["PriceArea"].dropna().unique()) != {"DK1", "DK2"}:
++        raise ValueError(f"{dataset}: missing or unexpected price areas")
++    if frame[fields[:2]].isna().any().any():
++        raise ValueError(f"{dataset}: missing primary keys")
+ 
+-            with input_path.open(encoding="utf-8") as source:
+-                records = json.load(source)["records"]
++    time_col = fields[1]
++    frame[time_col] = pd.to_datetime(frame[time_col], utc=True, errors="raise")
++    if frame.duplicated(fields[:2]).any():
++        raise ValueError(f"{dataset}: duplicate primary keys")
++    if (frame[time_col] != frame[time_col].dt.floor("min")).any():
++        raise ValueError(f"{dataset}: unexpected timestamp precision")
++    if dataset == "prices":
++        if not frame[time_col].dt.minute.isin([0, 15, 30, 45]).all():
++            raise ValueError(f"{dataset}: invalid 15-minute timestamp")
++    elif (frame[time_col].dt.minute != 0).any():
++        raise ValueError(f"{dataset}: invalid hourly timestamp")
+ 
+-            for record in records:
+-                writer.writerow([record[field] for field in fields])
+-                count += 1
++    for field in fields[2:]:
++        values = pd.to_numeric(frame[field], errors="raise")
++        if (field not in optional and values.isna().any()) or np.isinf(
++            values.dropna().to_numpy(dtype=float)
++        ).any():
++            raise ValueError(f"{dataset}: invalid numeric data in {field}")
++        frame[field] = values
+ 
+-    print(f"{output_path}: {count} records exported")
++    frame[time_col] = frame[time_col].dt.strftime("%Y-%m-%dT%H:%M:%S")
++    output_path = output_dir / output_name
++    frame.sort_values(fields[:2]).to_csv(
++        output_path, columns=fields, header=False, index=False, na_rep=""
++    )
++    print(f"{output_path}: {len(frame)} records exported")
+ 
+ 
+ if __name__ == "__main__":
+-    export_dataset(
+-        "DayAheadPrices",
+-        PRICE_FIELDS,
+-        "energinet_prices.csv",
+-    )
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--input-dir", type=Path, required=True)
++    parser.add_argument("--output-dir", type=Path,
++                        default=Path("data/processed/serving"))
++    args = parser.parse_args()
++    args.output_dir.mkdir(parents=True, exist_ok=True)
+ 
+-    export_dataset(
+-        "ProductionConsumptionSettlement",
+-        PRODUCTION_FIELDS,
+-        "energinet_production.csv",
+-    )
++    export_dataset(args.input_dir, args.output_dir, "prices", PRICE_FIELDS,
++                   "energinet_prices.csv")
++    export_dataset(args.input_dir, args.output_dir, "production",
++                   PRODUCTION_FIELDS, "energinet_production.csv",
++                   OPTIONAL_PRODUCTION_FIELDS)
++    export_dataset(args.input_dir, args.output_dir, "historical",
++                   ENERGY_WEATHER_FIELDS, "energy_weather.csv")
+--- a/src/serving_layer/HistoricalDataLoader.java
++++ b/src/serving_layer/HistoricalDataLoader.java
+@@ -28,6 +28,13 @@
+         "SOLARPOWGE10LT40KW_MWH, SOLARPOWGE40KW_MWH, " +
+         "SOLARPOWERSELFCONMWH, GROSSCONSUMPTIONMWH, POWERTOHEATMWH" +
+         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
++
++    private static final String ENERGY_WEATHER_SQL =
++        "UPSERT INTO ENERGY_WEATHER (" +
++        "PRICEAREA, HOURUTC, AVGPRICEDKK, AVGPRICEEUR, " +
++        "GROSSCONSUMPTIONMWH, WINDPRODUCTIONMWH, SOLARPRODUCTIONMWH, " +
++        "TEMPERATUREC, WINDSPEEDMS" +
++        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+ 
+     private static void load(
+         Connection connection,
+@@ -112,14 +119,14 @@
+ 
+         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+ 
+-        if (args.length != 3) {
++        if (args.length != 3 && args.length != 4) {
+             throw new IllegalArgumentException(
+                 "Usage: HistoricalDataLoader <prices.csv> " +
+-                "<production.csv> <limit>"
++                "<production.csv> [energy_weather.csv] <limit>"
+             );
+         }
+ 
+-        int limit = Integer.parseInt(args[2]);
++        int limit = Integer.parseInt(args[args.length - 1]);
+ 
+         if (limit < 0) {
+             throw new IllegalArgumentException(
+@@ -139,6 +146,9 @@
+ 
+             load(connection, args[0], PRICE_SQL, 4, limit);
+             load(connection, args[1], PRODUCTION_SQL, 17, limit);
++            if (args.length == 4) {
++                load(connection, args[2], ENERGY_WEATHER_SQL, 9, limit);
++            }
+ 
+             System.out.println("Historical data loading completed.");
+         }
+--- a/infrastructure/kubernetes/load_historical_serving.sh
++++ b/infrastructure/kubernetes/load_historical_serving.sh
+@@ -11,43 +11,74 @@
+ 
+ POD="hbase-master-0"
+ SOURCE_DIR="src/serving_layer"
+-CSV_DIR="data/processed/serving"
++HDFS_BASE="/data/danish-electricity-intelligence/processed"
++LOCAL_DIR="$(mktemp -d)"
++REMOTE_DIR=""
++SERVING_DIR=""
++
++cleanup() {
++    if [[ -n "$REMOTE_DIR" ]]; then
++        kubectl exec -n "$NAMESPACE" hdfs-cli -c hadoop -- \
++            rm -rf -- "$REMOTE_DIR" || true
++    fi
++    if [[ -n "$SERVING_DIR" ]]; then
++        kubectl exec -n "$NAMESPACE" "$POD" -- \
++            rm -rf -- "$SERVING_DIR" || true
++    fi
++    rm -rf -- "$LOCAL_DIR"
++}
++trap cleanup EXIT
+ 
+ CLIENT_JAR="/tmp/phoenix-queryserver-client-6.0.0.jar"
+ 
+ CLIENT_URL="https://repo.maven.apache.org/maven2/org/apache/phoenix/phoenix-queryserver-client/6.0.0/phoenix-queryserver-client-6.0.0.jar"
+ 
+-CLASSPATH="/tmp:${CLIENT_JAR}:/stackable/phoenix/lib/*"
++echo "Downloading processed Parquet from HDFS..."
++REMOTE_DIR="$(kubectl exec -n "$NAMESPACE" hdfs-cli -c hadoop -- \
++    mktemp -d /tmp/bddst-serving.XXXXXX)"
++# Refuse to load incomplete Spark writes.
++for dataset in prices production weather historical; do
++    kubectl exec -n "$NAMESPACE" hdfs-cli -c hadoop -- \
++        hdfs dfs -test -e "$HDFS_BASE/$dataset/_SUCCESS"
++done
++kubectl exec -n "$NAMESPACE" hdfs-cli -c hadoop -- \
++    hdfs dfs -get "$HDFS_BASE/prices" "$HDFS_BASE/production" \
++    "$HDFS_BASE/historical" "$REMOTE_DIR"
++mkdir -p "$LOCAL_DIR/parquet" "$LOCAL_DIR/csv" "$LOCAL_DIR/classes"
++for dataset in prices production historical; do
++    kubectl cp -c hadoop "$NAMESPACE/hdfs-cli:$REMOTE_DIR/$dataset" \
++        "$LOCAL_DIR/parquet/$dataset"
++done
+ 
+-echo "Preparing historical CSV files..."
+-uv run --locked python "$SOURCE_DIR/prepare_historical_data.py"
++echo "Preparing historical CSV files from processed Parquet..."
++uv run --locked python "$SOURCE_DIR/prepare_historical_data.py" \
++    --input-dir "$LOCAL_DIR/parquet" --output-dir "$LOCAL_DIR/csv"
+ 
+ echo "Compiling Java loader..."
+-javac --release 11 "$SOURCE_DIR/HistoricalDataLoader.java"
++javac --release 11 -d "$LOCAL_DIR/classes" "$SOURCE_DIR/HistoricalDataLoader.java"
+ 
+ echo "Checking Phoenix JDBC driver..."
+ kubectl exec -n "$NAMESPACE" "$POD" -- sh -ec \
+     "test -s '$CLIENT_JAR' || curl -fL --retry 3 --max-time 120 '$CLIENT_URL' -o '$CLIENT_JAR'"
+ 
+-echo "Transferring Java loader..."
+-kubectl cp "$SOURCE_DIR/HistoricalDataLoader.class" \
+-    "$NAMESPACE/$POD:/tmp/HistoricalDataLoader.class"
++echo "Transferring Java loader and historical CSV files..."
++SERVING_DIR="$(kubectl exec -n "$NAMESPACE" "$POD" -- \
++    mktemp -d /tmp/bddst-serving.XXXXXX)"
++CLASSPATH="${SERVING_DIR}:${CLIENT_JAR}:/stackable/phoenix/lib/*"
++kubectl cp "$LOCAL_DIR/classes/HistoricalDataLoader.class" \
++    "$NAMESPACE/$POD:$SERVING_DIR/HistoricalDataLoader.class"
+ 
+-echo "Preparing temporary directory..."
+-kubectl exec -n "$NAMESPACE" "$POD" -- mkdir -p /tmp/serving
+-
+-echo "Transferring historical CSV files..."
+-kubectl cp "$CSV_DIR/energinet_prices.csv" \
+-    "$NAMESPACE/$POD:/tmp/serving/energinet_prices.csv"
+-
+-kubectl cp "$CSV_DIR/energinet_production.csv" \
+-    "$NAMESPACE/$POD:/tmp/serving/energinet_production.csv"
++for csv in energinet_prices energinet_production energy_weather; do
++    kubectl cp "$LOCAL_DIR/csv/$csv.csv" \
++        "$NAMESPACE/$POD:$SERVING_DIR/$csv.csv"
++done
+ 
+ echo "Loading historical data into Phoenix..."
+ kubectl exec -n "$NAMESPACE" "$POD" -- \
+     java -cp "$CLASSPATH" HistoricalDataLoader \
+-    /tmp/serving/energinet_prices.csv \
+-    /tmp/serving/energinet_production.csv \
++    "$SERVING_DIR/energinet_prices.csv" \
++    "$SERVING_DIR/energinet_production.csv" \
++    "$SERVING_DIR/energy_weather.csv" \
+     "$LIMIT"
+ 
+ echo "Historical serving layer loading completed."
+--- a/infrastructure/kubernetes/run_historical_pipeline.sh
++++ b/infrastructure/kubernetes/run_historical_pipeline.sh
+@@ -15,30 +15,35 @@
+ echo "=========================================="
+ 
+ echo ""
+-echo "[1/4] Ingesting historical API data..."
++echo "[1/5] Ingesting historical API data..."
+ 
+ uv run --locked python -m src.batch_layer.historical_ingestion
+ 
+ echo ""
+-echo "[2/4] Uploading raw data to HDFS..."
++echo "[2/5] Uploading raw data to HDFS..."
+ 
+ bash infrastructure/kubernetes/upload_historical.sh "$NAMESPACE"
+ 
+ echo ""
+-echo "[3/4] Processing historical data with Spark..."
++echo "[3/5] Processing historical data with Spark..."
+ 
+ bash infrastructure/kubernetes/submit_spark.sh \
+     src/batch_layer/historical_processing.py \
+     "$NAMESPACE"
+ 
+ echo ""
+-echo "[4/4] Validating processed dataset..."
++echo "[4/5] Validating processed dataset..."
+ 
+ bash infrastructure/kubernetes/submit_spark.sh \
+     src/batch_layer/validate_historical.py \
+     "$NAMESPACE"
+ 
+ echo ""
++echo "[5/5] Loading validated historical data into Phoenix..."
++
++bash infrastructure/kubernetes/load_historical_serving.sh "$NAMESPACE"
++
++echo ""
+ echo "=========================================="
+ echo "Historical batch pipeline completed."
+ echo "=========================================="

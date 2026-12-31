@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import requests
 import websocket
@@ -196,22 +196,22 @@ class WeatherDashboard:
 
             weather = json.loads(message)
 
-            if isinstance(weather, dict):
+            if not isinstance(weather, dict):
+                return
 
-                area = weather.get("price_area")
+            with self.weather_lock:
 
-                if area in self.latest_weather:
+                for area in ["DK1", "DK2"]:
 
-                    with self.weather_lock:
-                        self.latest_weather[area] = weather
+                    if area in weather:
 
-                    print(f"Received weather for {area}: {weather}")
+                        self.latest_weather[area] = weather[area]
 
-                else:
-                    print("Weather message has unknown area:", weather)
+            print("Weather updated:", weather)
 
-        except json.JSONDecodeError:
-            print("Invalid weather JSON:", message)
+        except (json.JSONDecodeError, TypeError) as error:
+
+            print("Invalid weather message:", error)
 
     def weather_websocket_worker(self):
 
@@ -331,7 +331,7 @@ class WeatherDashboard:
 
         try:
 
-            end_date = datetime(2026, 8, 8, 0, 0)
+            end_date = datetime.now(timezone.utc).replace(tzinfo=None)
             start_date = end_date - timedelta(days=days)
 
             print("Requesting:", start_date, "to", end_date)
@@ -358,7 +358,7 @@ class WeatherDashboard:
 
         try:
 
-            end_date = datetime(2026, 8, 8, 0, 0)
+            end_date = datetime.now(timezone.utc).replace(tzinfo=None)
             start_date = end_date - timedelta(days=days)
 
             response = requests.get(
@@ -383,7 +383,7 @@ class WeatherDashboard:
 
         try:
 
-            end_date = datetime(2026, 8, 8, 0, 0)
+            end_date = datetime.now(timezone.utc).replace(tzinfo=None)
             start_date = end_date - timedelta(days=days)
 
             response = requests.get(
@@ -433,6 +433,19 @@ class WeatherDashboard:
 
             with self.prediction_lock:
                 prediction = self.latest_predictions.get(area)
+                if prediction is not None:
+
+                    target_hour = datetime.fromisoformat(
+                        prediction["target_hour"].replace("Z", "+00:00")
+                    )
+
+                    if target_hour.tzinfo is None:
+                        target_hour = target_hour.replace(
+                            tzinfo=timezone.utc
+                        )
+
+                    if target_hour <= datetime.now(timezone.utc):
+                        prediction = None
 
             # ------------------------------------------
             # WEATHER DISPLAY
@@ -443,6 +456,26 @@ class WeatherDashboard:
                 weather_display = "Waiting for weather data..."
 
             else:
+
+                # Calculate the age of the weather observation
+                observed_at = datetime.fromisoformat(
+                    weather["timestamp"].replace("Z", "+00:00")
+                )
+
+                if observed_at.tzinfo is None:
+                    observed_at = observed_at.replace(
+                        tzinfo=timezone.utc
+                    )
+
+                age_hours = (
+                    datetime.now(timezone.utc) - observed_at
+                ).total_seconds() / 3600
+
+                weather_status = (
+                    "STALE DATA"
+                    if age_hours > 2
+                    else "RECENT DATA"
+                )
 
                 weather_display = html.Div([
 
@@ -463,7 +496,19 @@ class WeatherDashboard:
                     ),
 
                     html.P(
-                        f"Last updated: {weather.get('timestamp', 'N/A')}"
+                        f"Observation timestamp: {weather.get('timestamp', 'N/A')}"
+                    ),
+
+                    html.P(
+                        f"Observation age: {age_hours:.1f} hours"
+                    ),
+
+                    html.P(
+                        f"Data status: {weather_status}",
+                        style={
+                            "color": "red" if age_hours > 2 else "green",
+                            "fontWeight": "bold"
+                        }
                     )
 
                 ])
@@ -503,6 +548,10 @@ class WeatherDashboard:
                     html.P(
                         f"Issued at: "
                         f"{prediction.get('issued_at', 'N/A')}"
+                    ),
+
+                    html.P(
+                        f"Source: {prediction.get('source', 'Unknown')}"
                     )
 
                 ])

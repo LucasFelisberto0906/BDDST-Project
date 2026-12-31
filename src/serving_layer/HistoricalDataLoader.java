@@ -29,9 +29,15 @@ public class HistoricalDataLoader {
         "SOLARPOWERSELFCONMWH, GROSSCONSUMPTIONMWH, POWERTOHEATMWH" +
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+    private static final String ENERGY_WEATHER_SQL =
+        "UPSERT INTO ENERGY_WEATHER (" +
+        "PRICEAREA, HOURUTC, AVGPRICEDKK, AVGPRICEEUR, " +
+        "GROSSCONSUMPTIONMWH, WINDPRODUCTIONMWH, SOLARPRODUCTIONMWH, " +
+        "TEMPERATUREC, WINDSPEEDMS" +
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
     private static void load(
-        Connection connection,
-        String file,
+        Connection connection,        String file,
         String sql,
         int expectedColumns,
         int limit
@@ -112,18 +118,17 @@ public class HistoricalDataLoader {
 
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
 
-        if (args.length != 3) {
+        if (args.length != 3 && args.length != 4) {
             throw new IllegalArgumentException(
                 "Usage: HistoricalDataLoader <prices.csv> " +
-                "<production.csv> <limit>"
+                "<production.csv> [energy_weather.csv] <limit>"
             );
         }
 
-        int limit = Integer.parseInt(args[2]);
+        int limit = Integer.parseInt(args[args.length - 1]);
 
         if (limit < 0) {
-            throw new IllegalArgumentException(
-                "Limit must be zero or positive"
+            throw new IllegalArgumentException(                "Limit must be zero or positive"
             );
         }
 
@@ -139,8 +144,10 @@ public class HistoricalDataLoader {
 
             load(connection, args[0], PRICE_SQL, 4, limit);
             load(connection, args[1], PRODUCTION_SQL, 17, limit);
+            if (args.length == 4) {
+                load(connection, args[2], ENERGY_WEATHER_SQL, 9, limit);
+            }
 
             System.out.println("Historical data loading completed.");
-        }
-    }
+        }    }
 }

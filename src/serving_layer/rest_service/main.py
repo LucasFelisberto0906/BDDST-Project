@@ -4,7 +4,7 @@ from kafka.errors import KafkaError
 import phoenixdb
 import json
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Thread, Lock, Event
 import os
 
@@ -15,7 +15,10 @@ app = FastAPI(title="Big Data REST Service")
 # GLOBAL VARIABLES
 # --------------------------------
 
-latest_weather = None
+latest_weather = {
+    "DK1": None,
+    "DK2": None
+}
 
 latest_predictions = {
     "DK1": None,
@@ -67,6 +70,19 @@ def get_phoenix_connection():
 # --------------------------------
 # WEATHER KAFKA CONSUMER
 # --------------------------------
+def parse_timestamp(value):
+
+    timestamp = datetime.fromisoformat(
+        value.replace("Z", "+00:00")
+    )
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(
+            tzinfo=timezone.utc
+        )
+
+    return timestamp.astimezone(timezone.utc)
+
 
 def consume_kafka():
 
@@ -107,14 +123,34 @@ def consume_kafka():
                         try:
                             weather_data = json.loads(decoded)
 
+                            area = weather_data["price_area"]
+
+                            if area not in latest_weather:
+                                continue
+
                         except json.JSONDecodeError:
                             print(f"Non-JSON Kafka message: {decoded}")
-                            weather_data = decoded
+                            continue
+
+                        # Get the timestamp of the incoming observation
+                        incoming_timestamp = parse_timestamp(
+                            weather_data["timestamp"]
+                        )
+
 
                         with weather_lock:
-                            latest_weather = weather_data
+                            current = latest_weather[area]
 
-                        print(f"Received Kafka message: {weather_data}")
+                            # Only update if the observation is newer
+                            if (
+                                current is None
+                                or incoming_timestamp >= parse_timestamp(
+                                    current["timestamp"]
+                                )
+                            ):
+                                latest_weather[area] = weather_data
+
+                                print(f"Received Kafka message: {weather_data}")
 
                     except Exception as e:
                         print(f"Error processing weather message: {e}")
@@ -256,15 +292,7 @@ async def shutdown_event():
 async def get_weather():
 
     with weather_lock:
-
-        if latest_weather is None:
-
-            raise HTTPException(
-                status_code=404,
-                detail="No weather data received from Kafka yet"
-            )
-
-        return latest_weather
+        return latest_weather.copy()
 
 
 # --------------------------------
@@ -285,9 +313,9 @@ async def weather_websocket(websocket: WebSocket):
         while True:
 
             with weather_lock:
-                weather_data = latest_weather
+                weather_data = latest_weather.copy()
 
-            if weather_data is not None and weather_data != last_weather:
+            if weather_data != last_weather:
 
                 await websocket.send_json(weather_data)
 
@@ -725,5 +753,6 @@ if __name__ == "__main__":
     uvicorn.run(
         app,
         host="0.0.0.0",
-        port=8000
+        port=8000,
+        timeout_graceful_shutdown=5
     )

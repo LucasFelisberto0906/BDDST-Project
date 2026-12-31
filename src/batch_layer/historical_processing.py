@@ -41,9 +41,15 @@ production_record_schema = StructType([
     StructField("PriceArea", StringType(), True),
     StructField("GrossConsumptionMWh", DoubleType(), True),
 
+    StructField("CentralPowerMWh", DoubleType(), True),
+    StructField("LocalPowerMWh", DoubleType(), True),
+    StructField("CommercialPowerMWh", DoubleType(), True),
+    StructField("LocalPowerSelfConMWh", DoubleType(), True),
+    StructField("HydroPowerMWh", DoubleType(), True),
+    StructField("PowerToHeatMWh", DoubleType(), True),
+
     StructField("OffshoreWindLt100MW_MWh", DoubleType(), True),
-    StructField("OffshoreWindGe100MW_MWh", DoubleType(), True),
-    StructField("OnshoreWindLt50kW_MWh", DoubleType(), True),
+    StructField("OffshoreWindGe100MW_MWh", DoubleType(), True),    StructField("OnshoreWindLt50kW_MWh", DoubleType(), True),
     StructField("OnshoreWindGe50kW_MWh", DoubleType(), True),
 
     StructField("SolarPowerLt10kW_MWh", DoubleType(), True),
@@ -210,10 +216,22 @@ valid_price = F.coalesce(
 prices_clean = prices_parsed.filter(valid_price)
 prices_invalid = prices_parsed.filter(~valid_price)
 
+# The serving table retains the original 15-minute resolution.
+serving_prices = prices_clean.select(
+    "PriceArea",
+    F.col("TimestampUTC").alias("TimeUTC"),
+    "DayAheadPriceEUR",
+    "DayAheadPriceDKK"
+)
+
+if serving_prices.groupBy("PriceArea", "TimeUTC").count().filter(
+    F.col("count") > 1
+).limit(1).count():
+    raise ValueError("Duplicate 15-minute electricity price keys")
+
 print("\n--- Electricity Price Quality ---")
 
-prices_parsed.groupBy("PriceArea").agg(
-    F.count("*").alias("TotalRecords"),
+prices_parsed.groupBy("PriceArea").agg(    F.count("*").alias("TotalRecords"),
     F.sum(F.when(valid_price, 1).otherwise(0)).alias("ValidRecords"),
     F.sum(F.when(~valid_price, 1).otherwise(0)).alias("InvalidRecords"),
     F.round(
@@ -291,8 +309,23 @@ for field in production_fields:
         & (F.abs(F.col(field)) < float("inf"))
     )
 
-valid_production = F.coalesce(
-    valid_production,
+# These serving attributes may be missing in the source, but must be
+# finite if supplied. Missing values remain NULL, not zero.
+optional_production_fields = [
+    "CentralPowerMWh",
+    "LocalPowerMWh",
+    "CommercialPowerMWh",
+    "LocalPowerSelfConMWh",
+    "HydroPowerMWh",
+    "PowerToHeatMWh",
+]
+for field in optional_production_fields:
+    valid_production = valid_production & (
+        F.col(field).isNull()
+        | ((~F.isnan(field)) & (F.abs(F.col(field)) < float("inf")))
+    )
+
+valid_production = F.coalesce(    valid_production,
     F.lit(False)
 )
 
@@ -581,24 +614,30 @@ historical_dataset.groupBy("PriceArea").agg(
 ).show(truncate=False)
 
 
-# Define the processed HDFS destination
+# Store each validated source independently as well as the integrated
+# hourly dataset. Prices and production retain their own coverage.
 PROCESSED_PATH = (
     "hdfs://namenode:9000"
-    "/data/danish-electricity-intelligence/processed/historical"
+    "/data/danish-electricity-intelligence/processed"
 )
 
-# Store the integrated dataset as partitioned Parquet
-(
-    historical_dataset
-    .repartition("PriceArea")
-    .write
-    .mode("overwrite")
-    .option("compression", "snappy")
-    .partitionBy("PriceArea")
-    .parquet(PROCESSED_PATH)
-)
+for name, frame in [
+    ("prices", serving_prices),
+    ("production", production_valid),
+    ("weather", hourly_weather),
+    ("historical", historical_dataset),
+]:
+    destination = f"{PROCESSED_PATH}/{name}"
+    (
+        frame.repartition("PriceArea")
+        .write
+        .mode("overwrite")
+        .option("compression", "snappy")
+        .partitionBy("PriceArea")
+        .parquet(destination)
+    )
+    print(f"Stored {name}: {destination}")
 
-print("\n--- Historical Dataset Successfully Stored ---")
-print(f"Output location: {PROCESSED_PATH}")
+print("\n--- All Historical Datasets Successfully Stored ---")
 
 spark.stop()

@@ -2,7 +2,9 @@
 
 set -euo pipefail
 
-NAMESPACE="${1:-bd-gr-08}"
+NAMESPACE="${1:-${K8S_NAMESPACE:-}}"
+
+: "${NAMESPACE:?Provide a namespace or set K8S_NAMESPACE}"
 
 export MSYS_NO_PATHCONV=1
 

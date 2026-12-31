@@ -1,0 +1,5 @@
+requested_cores,trial,observed_executor_ids,spark_runtime_seconds,submission_wall_seconds,integrated_output_rows,hdfs_output
+1,1,1,219.932,236.212,962,/data/danish-electricity-intelligence/processed/_benchmarks/20261231T114025Z-189814/cores1_trial1
+2,1,2,137.323,148.554,962,/data/danish-electricity-intelligence/processed/_benchmarks/20261231T114025Z-189814/cores2_trial1
+2,2,2,138.71,150.069,962,/data/danish-electricity-intelligence/processed/_benchmarks/20261231T114025Z-189814/cores2_trial2
+1,2,1,91.703,101.872,962,/data/danish-electricity-intelligence/processed/_benchmarks/20261231T114025Z-189814/cores1_trial2

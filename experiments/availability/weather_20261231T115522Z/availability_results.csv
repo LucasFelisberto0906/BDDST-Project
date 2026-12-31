@@ -1,0 +1,7 @@
+scenario,phase,requests,successful,success_rate_pct,mean_success_latency_ms,sampled_outage_seconds_total,outage_not_recovered_by_end,lifecycle_restart_seconds
+weather,all,38,38,100.0,53.26,0,False,1.056
+weather,baseline,6,6,100.0,79.66,,,
+weather,stopping,1,1,100.0,48.82,,,
+weather,interruption,15,15,100.0,44.69,,,
+weather,restarting,1,1,100.0,43.67,,,
+weather,post_restart,15,15,100.0,52.2,,,

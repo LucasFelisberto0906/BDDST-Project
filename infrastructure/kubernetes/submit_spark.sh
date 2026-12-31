@@ -3,7 +3,10 @@
 set -euo pipefail
 
 SCRIPT="${1:?Usage: submit_spark.sh <python-script> [namespace]}"
-NAMESPACE="${2:-bd-gr-08}"
+
+NAMESPACE="${2:-${K8S_NAMESPACE:-}}"
+
+: "${NAMESPACE:?Provide a namespace or set K8S_NAMESPACE}"
 
 export MSYS_NO_PATHCONV=1
 

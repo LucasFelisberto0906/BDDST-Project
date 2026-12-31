@@ -1,0 +1,4 @@
+scenario,phase,requests,successful,success_rate_pct,mean_success_latency_ms,sampled_outage_seconds_total,outage_not_recovered_by_end,lifecycle_restart_seconds
+rest,all,26,6,23.08,49.19,0,True,
+rest,baseline,6,6,100.0,49.19,,,
+rest,stopping,20,0,0.0,,,,

@@ -9,8 +9,19 @@ from src.input_layer.energinet import client as energy
 
 RAW_DIR = Path(os.getenv("RAW_DIR", "data/raw/historical"))
 
-START_DATE = os.getenv("START_DATE", "2026-08-01")
-END_DATE = os.getenv("END_DATE", "2026-08-08")
+TODAY = datetime.now(
+    ZoneInfo("Europe/Copenhagen")
+).date()
+
+START_DATE = os.getenv(
+    "START_DATE",
+    (TODAY - timedelta(days=30)).isoformat()
+)
+
+END_DATE = os.getenv(
+    "END_DATE",
+    TODAY.isoformat()
+)
 
 if date.fromisoformat(START_DATE) >= date.fromisoformat(END_DATE):
     raise ValueError("START_DATE must be earlier than END_DATE.")
